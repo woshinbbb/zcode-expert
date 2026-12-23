@@ -182,12 +182,49 @@ export function saveUserExpert(dataRoot, raw) {
   return expert;
 }
 
+export function clearExpertSessionAssignments(dataRoot, expertId) {
+  const id = String(expertId || "").trim().toLowerCase();
+  if (!id) return 0;
+  let cleared = 0;
+  for (const state of listSessionStates(dataRoot)) {
+    if (!state.expertId || String(state.expertId).toLowerCase() !== id) continue;
+    clearSessionExpert(dataRoot, state.sessionId);
+    cleared += 1;
+  }
+  return cleared;
+}
+
+// 绑定会话：选中的会话会切换到该专家；取消选中的会话若仍指向该专家则关闭。
+export function setExpertSessions(pluginRoot, dataRoot, expertId, sessionIds) {
+  const expert = findExpertExact(pluginRoot, dataRoot, expertId) || findExpert(pluginRoot, dataRoot, expertId);
+  if (!expert) throw new Error(`未找到专家：${expertId}`);
+  const nextIds = [];
+  const seen = new Set();
+  for (const raw of toArray(sessionIds)) {
+    const sid = safeSessionId(raw);
+    if (!sid || seen.has(sid)) continue;
+    seen.add(sid);
+    nextIds.push(sid);
+  }
+  const currentIds = listSessionAssignments(dataRoot)[expert.id] || [];
+  for (const sid of currentIds) {
+    if (nextIds.includes(sid)) continue;
+    const state = readSessionState(dataRoot, sid);
+    if (state && String(state.expertId || "").toLowerCase() === expert.id.toLowerCase()) {
+      clearSessionExpert(dataRoot, sid);
+    }
+  }
+  for (const sid of nextIds) setSessionExpert(pluginRoot, dataRoot, sid, expert.id);
+  return nextIds;
+}
+
 export function deleteUserExpert(dataRoot, id) {
   const safe = String(id || "").trim();
   if (!EXPERT_ID_RE.test(safe)) throw new Error("非法专家 ID");
   const file = path.join(dataRoot, "experts", `${safe}.json`);
   if (!fs.existsSync(file)) throw new Error("只能删除用户创建的专家");
   fs.rmSync(file, { force: true });
+  clearExpertSessionAssignments(dataRoot, safe);
   return true;
 }
 
@@ -216,11 +253,13 @@ export function deleteExpert(pluginRoot, dataRoot, id) {
   const userFile = path.join(dataRoot, "experts", `${safe}.json`);
   if (fs.existsSync(userFile)) {
     fs.rmSync(userFile, { force: true });
+    clearExpertSessionAssignments(dataRoot, safe);
     return { kind: "user", id: safe };
   }
   const builtinId = builtinExpertIds(pluginRoot).find((x) => x.toLowerCase() === safe.toLowerCase());
   if (!builtinId) throw new Error(`专家不存在：${safe}`);
   hideBuiltinExpert(dataRoot, builtinId, true);
+  clearExpertSessionAssignments(dataRoot, builtinId);
   return { kind: "builtin", id: builtinId };
 }
 
@@ -298,6 +337,39 @@ export function getSessionExpert(pluginRoot, dataRoot, sessionId) {
 
 export function getSessionState(dataRoot, sessionId) {
   return readSessionState(dataRoot, sessionId);
+}
+
+export function listSessionStates(dataRoot) {
+  const dir = sessionsDir(dataRoot);
+  let files = [];
+  try {
+    files = fs.readdirSync(dir).filter((f) => f.endsWith(".json"));
+  } catch {
+    return [];
+  }
+  const out = [];
+  for (const file of files) {
+    const raw = readJson(path.join(dir, file), null);
+    if (!raw || typeof raw !== "object" || Array.isArray(raw) || !raw.expertId) continue;
+    out.push({
+      sessionId: toText(raw.sessionId) || file.replace(/\.json$/, ""),
+      expertId: toText(raw.expertId),
+      expertName: toText(raw.expertName),
+      activatedAt: toText(raw.activatedAt),
+    });
+  }
+  return out;
+}
+
+export function listSessionAssignments(dataRoot) {
+  const map = {};
+  for (const state of listSessionStates(dataRoot)) {
+    if (!state.expertId) continue;
+    const key = state.expertId;
+    if (!map[key]) map[key] = [];
+    if (!map[key].includes(state.sessionId)) map[key].push(state.sessionId);
+  }
+  return map;
 }
 
 // ---------- skill library ----------

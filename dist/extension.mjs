@@ -22,7 +22,10 @@ import {
   syncSkillRootToZcodeConfig,
   expandHome,
   defaultDataDir,
+  listSessionAssignments,
+  setExpertSessions,
 } from "../scripts/expert-store.mjs";
+import { readSessionTitles, listRecentSessions } from "../scripts/expert-sessions.mjs";
 
 const SLOT_ID = "expert-status";
 
@@ -112,24 +115,79 @@ export function activate(ctx) {
 
   // ---------- view "experts" ----------
 
-  function visibleSessionsSafe() {
-    return ctx.workbench.visibleSessions().then(
-      (sessions) =>
-        (sessions || [])
-          .filter((s) => s && s.sessionId)
-          .map((s) => ({
-            sessionId: s.sessionId,
-            isDraft: !!s.isDraft,
-            focused: !!s.focused,
-            workspacePath: s.workspace?.workspacePath || "",
-            workspaceIdentity: s.workspace?.workspaceIdentity || "",
-          })),
+  async function visibleSessionsSafe() {
+    const sessions = await ctx.workbench.visibleSessions().then(
+      (list) => (list || []).filter((s) => s && s.sessionId),
       () => [],
     );
+    const titles = readSessionTitles(sessions.map((s) => s.sessionId));
+    return sessions.map((s) => {
+      const meta = titles[s.sessionId] || {};
+      return {
+        sessionId: s.sessionId,
+        title: meta.title || "",
+        isDraft: !!s.isDraft,
+        focused: !!s.focused,
+        workspacePath: s.workspace?.workspacePath || "",
+        workspaceIdentity: s.workspace?.workspaceIdentity || "",
+        directory: meta.directory || "",
+        updatedAt: meta.timeUpdated || 0,
+      };
+    });
   }
 
-  function snapshot(sessionId) {
+  function allSessionsWithTitles(visible, focusedSessionId) {
+    const merged = new Map();
+    for (const session of visible) merged.set(session.sessionId, session);
+    for (const session of listRecentSessions(120)) {
+      if (merged.has(session.sessionId)) continue;
+      merged.set(session.sessionId, session);
+    }
+    // 专属会话或已绑定会话即使不在最近列表中，也要能出现在选择器里
+    const bindings = listSessionAssignments(dataRoot);
+    const assignedIds = [];
+    for (const ids of Object.values(bindings)) {
+      for (const id of ids) if (!merged.has(id)) assignedIds.push(id);
+    }
+    if (assignedIds.length) {
+      const assignedMeta = readSessionTitles(assignedIds);
+      for (const id of assignedIds) {
+        const meta = assignedMeta[id] || {};
+        merged.set(id, {
+          sessionId: id,
+          title: meta.title || "",
+          isDraft: false,
+          focused: id === focusedSessionId,
+          workspacePath: meta.directory || "",
+          workspaceIdentity: "",
+          directory: meta.directory || "",
+          updatedAt: meta.timeUpdated || 0,
+          onlyAssigned: true,
+        });
+      }
+    }
+    return [...merged.values()].sort((a, b) => {
+      if (a.focused !== b.focused) return a.focused ? -1 : 1;
+      if (!!a.isDraft !== !!b.isDraft) return a.isDraft ? -1 : 1;
+      if ((b.updatedAt || 0) !== (a.updatedAt || 0)) return (b.updatedAt || 0) - (a.updatedAt || 0);
+      return String(a.title || a.sessionId).localeCompare(String(b.title || b.sessionId), "zh-CN");
+    });
+  }
+
+  function snapshot(sessionId, sessions) {
     const experts = listExperts(pluginRoot, dataRoot);
+    const bindings = listSessionAssignments(dataRoot);
+    const sessionList = sessions || [];
+    const titleById = {};
+    for (const s of sessionList) titleById[s.sessionId] = s.title || "";
+    for (const expert of experts) {
+      const ids = bindings[expert.id] || [];
+      expert.boundSessionIds = ids;
+      expert.boundSessions = ids.map((id) => ({
+        sessionId: id,
+        title: titleById[id] || "",
+      }));
+    }
     const activeExpert = sessionId ? getSessionExpert(pluginRoot, dataRoot, sessionId) : null;
     const settings = getSettings(dataRoot);
     return {
@@ -140,6 +198,7 @@ export function activate(ctx) {
       removedBuiltinExperts: removedBuiltinExperts(pluginRoot, dataRoot),
       librarySkills: listLibrarySkills(dataRoot),
       mcpServers: listMcpServers(),
+      sessionBindings: bindings,
     };
   }
 
@@ -155,10 +214,15 @@ export function activate(ctx) {
           },
         },
         run: async (args) => {
-          const sessions = await visibleSessionsSafe();
-          const focused = sessions.find((s) => s.focused) || null;
+          const visible = await visibleSessionsSafe();
+          const focused = visible.find((s) => s.focused) || null;
+          const sessions = allSessionsWithTitles(visible, focused?.sessionId || null);
           const sessionId = args?.sessionId || focused?.sessionId || null;
-          return { ...snapshot(sessionId), sessions, focusedSessionId: focused?.sessionId || null };
+          return {
+            ...snapshot(sessionId, sessions),
+            sessions,
+            focusedSessionId: focused?.sessionId || null,
+          };
         },
       },
       "use-expert": {
@@ -212,6 +276,11 @@ export function activate(ctx) {
                 mcpTools: { type: "array", items: { type: "string" } },
                 allowAllSkills: { type: "boolean" },
                 allowAllMcp: { type: "boolean" },
+                boundSessionIds: {
+                  type: "array",
+                  items: { type: "string" },
+                  description: "绑定到该专家的会话 ID 列表",
+                },
               },
               required: ["name"],
             },
@@ -219,10 +288,33 @@ export function activate(ctx) {
           required: ["expert"],
         },
         run: async (args) => {
-          const expert = saveUserExpert(dataRoot, args?.expert || {});
+          const raw = args?.expert || {};
+          const expert = saveUserExpert(dataRoot, raw);
+          if (Array.isArray(raw.boundSessionIds)) {
+            setExpertSessions(pluginRoot, dataRoot, expert.id, raw.boundSessionIds);
+          }
           // 如果该专家正在某些会话生效，名称变化需要刷新 chip
           await refreshAllVisible();
           return { ok: true, expert };
+        },
+      },
+      "bind-expert-sessions": {
+        description: "设置某个专家绑定的会话列表（会同时激活或取消对应会话的专家状态）",
+        inputSchema: {
+          type: "object",
+          properties: {
+            expertId: { type: "string" },
+            sessionIds: { type: "array", items: { type: "string" } },
+          },
+          required: ["expertId", "sessionIds"],
+        },
+        run: async (args) => {
+          const expertId = args?.expertId;
+          if (!expertId) throw new Error("缺少 expertId");
+          const sessionIds = setExpertSessions(pluginRoot, dataRoot, expertId, args?.sessionIds || []);
+          await refreshAllVisible();
+          for (const sessionId of sessionIds) await refreshChip(sessionId);
+          return { ok: true, expertId, sessionIds };
         },
       },
       "delete-expert": {
