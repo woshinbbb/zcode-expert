@@ -48,7 +48,7 @@
 - **左侧栏**（「插件市场」下方）：出现「专家」入口（`nav.primary` 槽位），打开同一个面板。
 - **右侧面板「专家」**：
   - 选择当前会话（默认聚焦会话）并「设为当前」或「关闭专家」；
-  - 新建 / 编辑 / 删除用户专家；
+  - 新建 / 编辑 / 删除专家：用户专家直接删除；内置专家删除只是隐藏，可在列表下方「恢复内置专家」找回；
   - 绑定 Skill 库文件夹（扫描含 `SKILL.md` 的目录，同时写入 ZCode `skills.roots`）；
   - 勾选或填写绑定的 Skills 与 MCP server。
 
@@ -58,7 +58,7 @@
 - `UserPromptSubmit` 每轮注入简短提醒；同时识别 `/expert:*` 命令标记，直接修改当前会话的激活状态。
 - `PreToolUse` 对 `Skill` 与 `mcp__*` 工具做白名单检查：未绑定的调用会被拒绝（`permissionDecision: deny`）。
 - 每个会话的状态存在 `~/.zcode/cli/plugins/data/zcode-expert@<marketplace>/sessions/<session_id>.json`，单值 `expertId` 保证一个会话同一时间只有一个专家。
-- 专家数据：内置在插件 `experts/*.json`（只读，可复制另存）；用户专家在插件数据目录 `experts/*.json`。
+- 专家数据：内置在插件 `experts/*.json`（只读，可复制另存；删除内置专家只在用户 `settings.json` 的 `hiddenBuiltinExperts` 里记录隐藏，不修改插件包）；用户专家在插件数据目录 `experts/*.json`。
 
 ## 斜杠命令
 

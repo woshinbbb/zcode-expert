@@ -11,7 +11,9 @@ import {
   setSessionExpert,
   clearSessionExpert,
   saveUserExpert,
-  deleteUserExpert,
+  deleteExpert,
+  restoreBuiltinExperts,
+  removedBuiltinExperts,
   getSettings,
   listLibrarySkills,
   listMcpServers,
@@ -135,6 +137,7 @@ export function activate(ctx) {
       activeExpert,
       activeSessionId: sessionId || null,
       skillRoots: settings.skillRoots,
+      removedBuiltinExperts: removedBuiltinExperts(pluginRoot, dataRoot),
       librarySkills: listLibrarySkills(dataRoot),
       mcpServers: listMcpServers(),
     };
@@ -223,7 +226,7 @@ export function activate(ctx) {
         },
       },
       "delete-expert": {
-        description: "删除一个用户专家",
+        description: "删除一个专家（用户专家删除文件；内置专家改为隐藏，可恢复）",
         inputSchema: {
           type: "object",
           properties: { expertId: { type: "string" } },
@@ -232,9 +235,18 @@ export function activate(ctx) {
         run: async (args) => {
           const expertId = args?.expertId;
           if (!expertId) throw new Error("缺少 expertId");
-          deleteUserExpert(dataRoot, expertId);
+          const result = deleteExpert(pluginRoot, dataRoot, expertId);
           await refreshAllVisible();
-          return { ok: true };
+          return { ok: true, ...result };
+        },
+      },
+      "restore-builtin-experts": {
+        description: "恢复所有被删除（隐藏）的内置专家",
+        inputSchema: { type: "object", properties: {} },
+        run: async () => {
+          restoreBuiltinExperts(dataRoot);
+          await refreshAllVisible();
+          return { ok: true, experts: listExperts(pluginRoot, dataRoot) };
         },
       },
       "bind-skill-library": {

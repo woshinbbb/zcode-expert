@@ -251,6 +251,11 @@
 
       <div class="section-title">专家列表</div>
       <div id="expert-list"></div>
+      <div id="removed-builtin" class="hidden" style="margin-top: 8px">
+        <span class="muted" style="font-size: var(--font-xs)">已移除的内置专家：</span>
+        <span id="removed-builtin-names" class="muted" style="font-size: var(--font-xs)"></span>
+        <button id="btn-restore-builtin" class="sm" style="margin-left: 6px">恢复内置专家</button>
+      </div>
 
       <div class="divider"></div>
       <div class="section-title">Skill 库（绑定文件夹）</div>
@@ -279,6 +284,7 @@
           focusedSessionId: null,
           sessionId: null,
           skillRoots: [],
+          removedBuiltinExperts: [],
           librarySkills: [],
           mcpServers: [],
           editing: null, // expert object being edited, or null
@@ -388,6 +394,7 @@
           list.innerHTML = "";
           if (!state.experts || state.experts.length === 0) {
             list.innerHTML = '<div class="card empty">还没有专家，点击右上角「+ 新建专家」创建一个。</div>';
+            renderRemovedBuiltin();
             return;
           }
           state.experts.forEach(function (ex) {
@@ -427,20 +434,30 @@
 
             var btnEdit = document.createElement("button");
             btnEdit.className = "sm";
-            btnEdit.textContent = "编辑";
+            btnEdit.textContent = ex.builtin ? "复制" : "编辑";
             btnEdit.addEventListener("click", function () { startEdit(ex); });
             actions.appendChild(btnEdit);
 
-            if (!ex.builtin) {
-              var btnDel = document.createElement("button");
-              btnDel.className = "sm danger";
-              btnDel.textContent = "删除";
-              btnDel.addEventListener("click", function () { removeExpert(ex); });
-              actions.appendChild(btnDel);
-            }
+            var btnDel = document.createElement("button");
+            btnDel.className = "sm danger";
+            btnDel.textContent = "删除";
+            if (ex.builtin) btnDel.title = "删除内置专家只是隐藏，可在列表下方恢复";
+            btnDel.addEventListener("click", function () { removeExpert(ex); });
+            actions.appendChild(btnDel);
             card.appendChild(actions);
             list.appendChild(card);
           });
+          renderRemovedBuiltin();
+        }
+
+        function renderRemovedBuiltin() {
+          var removed = state.removedBuiltinExperts || [];
+          var wrap = el("removed-builtin");
+          if (!wrap) return;
+          wrap.classList.toggle("hidden", removed.length === 0);
+          el("removed-builtin-names").textContent = removed
+            .map(function (e) { return e.name + "（" + e.id + "）"; })
+            .join("、");
         }
 
         function renderSkillLibrary() {
@@ -538,6 +555,7 @@
             state.sessions = st.sessions || [];
             state.focusedSessionId = st.focusedSessionId || null;
             state.skillRoots = st.skillRoots || [];
+            state.removedBuiltinExperts = st.removedBuiltinExperts || [];
             state.librarySkills = st.librarySkills || [];
             state.mcpServers = st.mcpServers || [];
             if (preferredSessionId) {
@@ -581,13 +599,26 @@
         }
 
         async function removeExpert(ex) {
-          if (!window.confirm("确定删除专家「" + ex.name + "」吗？")) return;
+          var msg = ex.builtin
+            ? "确定删除内置专家「" + ex.name + "」吗？\n内置专家不会真正删除，只是从列表隐藏，之后可以在列表下方点「恢复内置专家」找回。"
+            : "确定删除专家「" + ex.name + "」吗？";
+          if (!window.confirm(msg)) return;
           try {
             await call("delete-expert", { expertId: ex.id });
-            toast("已删除：" + ex.name, "ok");
+            toast(ex.builtin ? "已移除内置专家（可恢复）：" + ex.name : "已删除：" + ex.name, "ok");
             await refresh(state.sessionId);
           } catch (err) {
             toast("删除失败：" + (err && err.message ? err.message : err), "error");
+          }
+        }
+
+        async function restoreBuiltin() {
+          try {
+            await call("restore-builtin-experts", {});
+            toast("已恢复内置专家", "ok");
+            await refresh(state.sessionId);
+          } catch (err) {
+            toast("恢复失败：" + (err && err.message ? err.message : err), "error");
           }
         }
 
@@ -723,6 +754,7 @@
         el("btn-save-expert").addEventListener("click", saveExpert);
         el("btn-cancel-edit").addEventListener("click", cancelEdit);
         el("btn-bind-root").addEventListener("click", bindRoot);
+        el("btn-restore-builtin").addEventListener("click", restoreBuiltin);
         el("session-select").addEventListener("change", function (ev) {
           state.sessionId = ev.target.value || null;
           refresh(state.sessionId);

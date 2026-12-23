@@ -109,6 +109,9 @@ export function normalizeExpert(raw, builtin = false) {
 export function listExperts(pluginRoot, dataRoot) {
   const map = new Map();
   const dirs = expertsDirs(pluginRoot, dataRoot);
+  const hiddenBuiltin = new Set(
+    getSettings(dataRoot).hiddenBuiltinExperts.map((id) => String(id).toLowerCase()),
+  );
   for (const [kind, dir] of [
     ["builtin", dirs.builtin],
     ["user", dirs.user],
@@ -124,6 +127,7 @@ export function listExperts(pluginRoot, dataRoot) {
       if (!data || typeof data !== "object" || Array.isArray(data)) continue;
       const expert = normalizeExpert(data, kind === "builtin");
       if (kind === "user") expert.builtin = false;
+      if (kind === "builtin" && hiddenBuiltin.has(expert.id.toLowerCase())) continue;
       // user same-id overrides builtin
       map.set(expert.id, expert);
     }
@@ -187,6 +191,74 @@ export function deleteUserExpert(dataRoot, id) {
   return true;
 }
 
+export function builtinExpertIds(pluginRoot) {
+  const dir = path.join(pluginRoot, "experts");
+  try {
+    return fs
+      .readdirSync(dir)
+      .filter((f) => f.endsWith(".json"))
+      .map((f) => {
+        const data = readJson(path.join(dir, f), null);
+        if (data && typeof data === "object" && typeof data.id === "string" && data.id.trim()) {
+          return data.id.trim();
+        }
+        return f.replace(/\.json$/, "");
+      });
+  } catch {
+    return [];
+  }
+}
+
+// 删除一个专家：用户专家直接删文件；内置专家不可改插件包，改为在用户设置里隐藏（可恢复）。
+export function deleteExpert(pluginRoot, dataRoot, id) {
+  const safe = String(id || "").trim();
+  if (!EXPERT_ID_RE.test(safe)) throw new Error("非法专家 ID");
+  const userFile = path.join(dataRoot, "experts", `${safe}.json`);
+  if (fs.existsSync(userFile)) {
+    fs.rmSync(userFile, { force: true });
+    return { kind: "user", id: safe };
+  }
+  const builtinId = builtinExpertIds(pluginRoot).find((x) => x.toLowerCase() === safe.toLowerCase());
+  if (!builtinId) throw new Error(`专家不存在：${safe}`);
+  hideBuiltinExpert(dataRoot, builtinId, true);
+  return { kind: "builtin", id: builtinId };
+}
+
+export function hideBuiltinExpert(dataRoot, id, hidden = true) {
+  const safe = String(id || "").trim();
+  if (!EXPERT_ID_RE.test(safe)) throw new Error("非法专家 ID");
+  const settings = getSettings(dataRoot);
+  let current = settings.hiddenBuiltinExperts.slice();
+  const exists = current.some((x) => x.toLowerCase() === safe.toLowerCase());
+  if (hidden && !exists) current.push(safe);
+  if (!hidden) current = current.filter((x) => x.toLowerCase() !== safe.toLowerCase());
+  settings.hiddenBuiltinExperts = current;
+  saveSettings(dataRoot, settings);
+  return safe;
+}
+
+export function restoreBuiltinExperts(dataRoot) {
+  const settings = getSettings(dataRoot);
+  settings.hiddenBuiltinExperts = [];
+  saveSettings(dataRoot, settings);
+  return true;
+}
+
+export function removedBuiltinExperts(pluginRoot, dataRoot) {
+  const hidden = getSettings(dataRoot).hiddenBuiltinExperts;
+  const hiddenSet = new Set(hidden.map((x) => x.toLowerCase()));
+  return builtinExpertIds(pluginRoot)
+    .filter((id) => hiddenSet.has(id.toLowerCase()))
+    .map((id) => {
+      try {
+        const data = readJson(path.join(pluginRoot, "experts", `${id}.json`), null);
+        return data && typeof data === "object" ? { ...data, id, builtin: true } : { id, name: id };
+      } catch {
+        return { id, name: id };
+      }
+    });
+}
+
 // ---------- session state ----------
 
 export function readSessionState(dataRoot, sessionId) {
@@ -236,12 +308,18 @@ export function getSettings(dataRoot) {
     skillRoots: Array.isArray(raw.skillRoots)
       ? raw.skillRoots.map(String).filter(Boolean)
       : [],
+    hiddenBuiltinExperts: Array.isArray(raw.hiddenBuiltinExperts)
+      ? raw.hiddenBuiltinExperts.map(String).filter(Boolean)
+      : [],
   };
 }
 
 export function saveSettings(dataRoot, settings) {
   writeJsonAtomic(path.join(dataRoot, "settings.json"), {
     skillRoots: Array.isArray(settings.skillRoots) ? settings.skillRoots : [],
+    hiddenBuiltinExperts: Array.isArray(settings.hiddenBuiltinExperts)
+      ? settings.hiddenBuiltinExperts
+      : [],
   });
 }
 
