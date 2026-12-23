@@ -156,6 +156,27 @@
       .root-item { display: flex; align-items: center; justify-content: space-between; gap: 8px; padding: 5px 0; border-bottom: 1px dashed var(--border); }
       .root-item:last-child { border-bottom: none; }
       .path { word-break: break-all; font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: var(--font-xs); }
+      .skill-list { margin-top: 10px; display: flex; flex-direction: column; gap: 6px; }
+      .skill-item {
+        display: flex; align-items: flex-start; gap: 10px;
+        padding: 8px 10px; border: 1px solid var(--border); border-radius: 8px;
+        background: var(--bg);
+      }
+      .skill-dot {
+        width: 7px; height: 7px; border-radius: 50%; flex: none; margin-top: 6px;
+        background: var(--accent);
+      }
+      .skill-main { min-width: 0; flex: 1; }
+      .skill-head { display: flex; align-items: baseline; gap: 8px; flex-wrap: wrap; }
+      .skill-name { font-weight: 600; font-size: var(--font-sm); word-break: break-word; }
+      .skill-folder { color: var(--sub); font-size: var(--font-xs); font-family: ui-monospace, SFMono-Regular, Menlo, monospace; }
+      .skill-desc { color: var(--sub); font-size: var(--font-xs); margin-top: 2px; line-height: 1.5; word-break: break-word; }
+      .confirm-row {
+        display: flex; align-items: center; gap: 8px; flex-wrap: wrap;
+        margin-top: 8px; padding: 6px 8px; border-radius: 8px;
+        background: var(--danger-bg); border: 1px solid var(--border);
+      }
+      .confirm-text { color: var(--danger); font-size: var(--font-xs); flex: 1; min-width: 140px; }
     </style>
   </head>
   <body>
@@ -268,7 +289,7 @@
           绑定的文件夹会写入 ZCode 的 skills.roots 配置，扫到其中包含 SKILL.md 的目录作为可选 skill。
         </p>
         <div id="skill-roots"></div>
-        <div id="library-skills" class="muted" style="font-size: var(--font-xs); margin-top: 8px"></div>
+        <div id="library-skills" class="skill-list"></div>
       </div>
     </div>
 
@@ -288,6 +309,7 @@
           librarySkills: [],
           mcpServers: [],
           editing: null, // expert object being edited, or null
+          pendingDeleteId: null,
         };
 
         var el = function (id) { return document.getElementById(id); };
@@ -438,12 +460,41 @@
             btnEdit.addEventListener("click", function () { startEdit(ex); });
             actions.appendChild(btnEdit);
 
-            var btnDel = document.createElement("button");
-            btnDel.className = "sm danger";
-            btnDel.textContent = "删除";
-            if (ex.builtin) btnDel.title = "删除内置专家只是隐藏，可在列表下方恢复";
-            btnDel.addEventListener("click", function () { removeExpert(ex); });
-            actions.appendChild(btnDel);
+            if (state.pendingDeleteId === ex.id) {
+              var confirmRow = document.createElement("div");
+              confirmRow.className = "confirm-row";
+              confirmRow.innerHTML =
+                '<span class="confirm-text">' +
+                esc(ex.builtin
+                  ? "隐藏内置专家「" + ex.name + "」？可在列表下方恢复。"
+                  : "确定删除专家「" + ex.name + "」吗？") +
+                "</span>";
+              var btnYes = document.createElement("button");
+              btnYes.className = "sm danger";
+              btnYes.textContent = "确认删除";
+              btnYes.addEventListener("click", function () { doRemoveExpert(ex); });
+              var btnNo = document.createElement("button");
+              btnNo.className = "sm";
+              btnNo.textContent = "取消";
+              btnNo.addEventListener("click", function () {
+                state.pendingDeleteId = null;
+                renderExperts();
+              });
+              confirmRow.appendChild(btnYes);
+              confirmRow.appendChild(btnNo);
+              actions.appendChild(confirmRow);
+            } else {
+              var btnDel = document.createElement("button");
+              btnDel.className = "sm danger";
+              btnDel.textContent = "删除";
+              if (ex.builtin) btnDel.title = "删除内置专家只是隐藏，可在列表下方恢复";
+              btnDel.addEventListener("click", function () {
+                // 用面板内二次确认代替 window.confirm：视图沙箱可能屏蔽原生确认框
+                state.pendingDeleteId = ex.id;
+                renderExperts();
+              });
+              actions.appendChild(btnDel);
+            }
             card.appendChild(actions);
             list.appendChild(card);
           });
@@ -480,13 +531,30 @@
             });
           }
           var skills = state.librarySkills || [];
+          var skillsWrap = el("library-skills");
+          skillsWrap.innerHTML = "";
           if (skills.length === 0) {
-            el("library-skills").textContent = "Skill 库中暂未扫描到包含 SKILL.md 的技能";
+            skillsWrap.innerHTML = '<div class="empty" style="padding:4px 0">Skill 库中暂未扫描到包含 SKILL.md 的技能</div>';
           } else {
-            el("library-skills").textContent = "已发现 " + skills.length + " 个 Skill：" +
-              skills.map(function (s) {
-                return s.name + (s.description ? "（" + s.description.slice(0, 40) + (s.description.length > 40 ? "…" : "") + "）" : "");
-              }).join("、");
+            var count = document.createElement("div");
+            count.className = "muted";
+            count.style.fontSize = "var(--font-xs)";
+            count.textContent = "已发现 " + skills.length + " 个 Skill";
+            skillsWrap.appendChild(count);
+            skills.forEach(function (s) {
+              var item = document.createElement("div");
+              item.className = "skill-item";
+              item.innerHTML =
+                '<span class="skill-dot"></span>' +
+                '<div class="skill-main">' +
+                  '<div class="skill-head">' +
+                    '<span class="skill-name">' + esc(s.name || "") + "</span>" +
+                    (s.folder ? '<span class="skill-folder">' + esc(s.folder) + "</span>" : "") +
+                  "</div>" +
+                  (s.description ? '<div class="skill-desc">' + esc(s.description) + "</div>" : "") +
+                "</div>";
+              skillsWrap.appendChild(item);
+            });
           }
         }
 
@@ -598,17 +666,15 @@
           }
         }
 
-        async function removeExpert(ex) {
-          var msg = ex.builtin
-            ? "确定删除内置专家「" + ex.name + "」吗？\n内置专家不会真正删除，只是从列表隐藏，之后可以在列表下方点「恢复内置专家」找回。"
-            : "确定删除专家「" + ex.name + "」吗？";
-          if (!window.confirm(msg)) return;
+        async function doRemoveExpert(ex) {
+          state.pendingDeleteId = null;
           try {
-            await call("delete-expert", { expertId: ex.id });
-            toast(ex.builtin ? "已移除内置专家（可恢复）：" + ex.name : "已删除：" + ex.name, "ok");
+            var res = await call("delete-expert", { expertId: ex.id });
+            toast(res.kind === "builtin" ? "已移除内置专家（可恢复）：" + ex.name : "已删除：" + ex.name, "ok");
             await refresh(state.sessionId);
           } catch (err) {
             toast("删除失败：" + (err && err.message ? err.message : err), "error");
+            renderExperts();
           }
         }
 
