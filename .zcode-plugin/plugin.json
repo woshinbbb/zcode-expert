@@ -1,0 +1,74 @@
+{
+  "name": "zcode-expert",
+  "version": "0.1.0",
+  "description": "专家：为每个会话绑定唯一专家（人设 + 规则 + Skill + MCP），在输入框底部显示并选择当前专家",
+  "description_i18n": {
+    "zh-CN": "专家：为每个会话绑定唯一专家（人设 + 规则 + Skill + MCP），在输入框底部显示并选择当前专家。",
+    "en-US": "Experts: bind exactly one expert (persona, rules, skills and MCP allowlists) to each session, with a composer status chip."
+  },
+  "author": {
+    "name": "local"
+  },
+  "license": "MIT",
+  "hooks": "hooks/hooks.json",
+  "commands": "commands",
+  "skills": "skills",
+  "extension": {
+    "engines": {
+      "zcode": "^1.4.0"
+    },
+    "main": "dist/extension.mjs",
+    "activationEvents": [
+      "onAvailable"
+    ],
+    "contributes": {
+      "commands": [
+        {
+          "id": "expert-select",
+          "title": "选择专家"
+        }
+      ],
+      "views": [
+        {
+          "id": "experts",
+          "title": {
+            "zh-CN": "专家",
+            "en-US": "Experts"
+          },
+          "icon": "sparkles",
+          "scope": "app"
+        }
+      ]
+    }
+  },
+  "slots": {
+    "composer.status": [
+      {
+        "id": "expert-status",
+        "target": {
+          "command": "expert-select"
+        },
+        "icon": "sparkles",
+        "title": {
+          "zh-CN": "专家",
+          "en-US": "Expert"
+        },
+        "order": 60
+      }
+    ],
+    "nav.primary": [
+      {
+        "id": "experts-entry",
+        "target": {
+          "view": "experts"
+        },
+        "icon": "sparkles",
+        "title": {
+          "zh-CN": "专家",
+          "en-US": "Experts"
+        },
+        "order": 101
+      }
+    ]
+  }
+}
