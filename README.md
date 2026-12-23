@@ -2,14 +2,42 @@
 
 给 ZCode 每个会话绑定唯一一个专家：专家带人设、规则、Skill 白名单和 MCP 白名单；输入框底部工具栏显示当前专家，点击打开面板选择/管理。
 
-## 安装（本地测试 marketplace）
+## 安装（从 GitHub 仓库）
+
+仓库根目录已带 `marketplace.json`，可以直接把整个仓库当作 ZCode 插件市场：
+
+1. 在终端添加插件市场（需要本机 SSH 私钥已登记到 GitHub 账号）：
+
+   ```bash
+   zcode plugins marketplace add git@github.com:woshinbbb/zcode-expert.git
+   ```
+
+   或者打开 ZCode：**设置 → 插件管理 → 发现（Discover）→ `+` → 添加插件市场**，粘贴：
+
+   ```
+   git@github.com:woshinbbb/zcode-expert.git
+   ```
+
+   市场名是 `zcode-expert-marketplace`。
+2. 安装插件（二选一）：
+
+   ```bash
+   zcode plugins install zcode-expert@zcode-expert-marketplace
+   ```
+
+   或在 **Personal → zcode-expert-marketplace → 专家 → 安装**。
+3. 确认插件为启用状态（安装后默认启用）。
+
+> 如果 ZCode 的 git 没有读到 `~/.ssh/id_ed25519`，先在终端执行 `ssh-add --apple-use-keychain ~/.ssh/id_ed25519`，或确认 `ssh -T git@github.com` 能返回 `Hi <用户名>!`。
+
+## 安装（本地目录测试）
 
 1. 打开 ZCode：**设置 → 插件管理 → 发现（Discover）→ `+` → 添加插件市场**，粘贴目录：
 
-   `/Users/zhangbokai/Desktop/chaitin/test/问答/plugins`
+   `/Users/zhangbokai/Desktop/chaitin/test/问答/plugins/zcode-expert`
 
-   （市场名 `dev-workspace-d702581d`，清单 `plugins/marketplace.json`。）
-2. 在 **Personal → dev-workspace-d702581d → 专家 → 安装**。
+   （市场名 `zcode-expert-marketplace`，清单 `marketplace.json`。）
+2. 在 **Personal → zcode-expert-marketplace → 专家 → 安装**。
 3. 确认插件为启用状态（安装后默认启用）。
 
 > 扩展入口（左侧栏「专家」与输入框底部「专家」按钮）只对用户级启用的插件生效。
