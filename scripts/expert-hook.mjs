@@ -14,6 +14,13 @@ import {
   defaultDataDir,
   defaultPluginRoot,
 } from "./expert-store.mjs";
+import {
+  collectCustomSkillNames,
+  collectCustomMcpServers,
+  matchCustomMcpTool,
+  isCustomSkillName,
+  sanitizeMcpNamePart,
+} from "./expert-sources.mjs";
 
 const MODE = process.argv[2] || "";
 
@@ -72,9 +79,13 @@ function mcpServerMatches(expert, serverName, toolName) {
   }
   for (const s of servers) {
     if (s === "*" || s === server) return true;
+    // Non-ASCII server names are sanitized by the host (e.g. 致用 -> "_").
+    const sanitized = sanitizeMcpNamePart(s).toLowerCase();
+    if (sanitized === server) return true;
     // user may write "mcp__server__tool" in mcpServers
     if (s.startsWith("mcp__") && (full === s || full.startsWith(s.replace(/__[^_].*$/, "__")))) return true;
     if (full.startsWith(`mcp__${s}__`)) return true;
+    if (sanitized && full.startsWith(`mcp__${sanitized}__`)) return true;
     if (full.startsWith(`mcp__plugin_`)) {
       // mcp__plugin_<plugin>_<server>__<tool>
       const withoutPrefix = full.slice("mcp__plugin_".length);
@@ -92,7 +103,10 @@ function parseMcpToolName(toolName) {
   const name = String(toolName || "");
   if (!name.startsWith("mcp__")) return null;
   const rest = name.slice("mcp__".length);
-  const sep = rest.indexOf("__");
+  // server names are sanitized by the host (non-ASCII names may collapse to "_"),
+  // so skip a leading underscore instead of treating it as an empty server.
+  let sep = rest.indexOf("__");
+  if (sep === 0) sep = rest.indexOf("__", 1);
   if (sep < 0) return null;
   return { server: rest.slice(0, sep), tool: rest.slice(sep + 2) };
 }
@@ -110,18 +124,30 @@ function personaBlock(expert, state) {
     for (const rule of expert.rules) lines.push(`- ${rule}`);
   }
   lines.push("");
-  lines.push("## 绑定的 Skills（白名单）");
+  lines.push("## Skills");
   if (expert.allowAllSkills) lines.push("- *（全部允许）");
-  else if (expert.skills.length > 0) for (const s of expert.skills) lines.push(`- ${s}`);
+  else if (expert.restrictCustomOnly !== false) {
+    lines.push("- 系统内置与插件自带的 Skill 默认允许");
+    if (expert.skills.length > 0) {
+      lines.push("- 额外绑定的自定义 Skill：");
+      for (const s of expert.skills) lines.push(`  - ${s}`);
+    } else lines.push("- 未绑定任何自定义 Skill（用户自定义 Skill 调用会被拒绝）");
+  } else if (expert.skills.length > 0) for (const s of expert.skills) lines.push(`- ${s}`);
   else lines.push("- （无，任何 Skill 调用都会被拒绝）");
   lines.push("");
-  lines.push("## 绑定的 MCP（白名单）");
+  lines.push("## MCP");
   if (expert.allowAllMcp) lines.push("- *（全部允许）");
-  else if (expert.mcpServers.length > 0) for (const s of expert.mcpServers) lines.push(`- ${s}`);
+  else if (expert.restrictCustomOnly !== false) {
+    lines.push("- 系统内置与插件自带的 MCP 默认允许");
+    if (expert.mcpServers.length > 0) {
+      lines.push("- 额外绑定的自定义 MCP：");
+      for (const s of expert.mcpServers) lines.push(`  - ${s}`);
+    } else lines.push("- 未绑定任何自定义 MCP（用户自定义 MCP 调用会被拒绝）");
+  } else if (expert.mcpServers.length > 0) for (const s of expert.mcpServers) lines.push(`- ${s}`);
   else lines.push("- （无，任何 MCP 调用都会被拒绝）");
   const extra = state?.activatedAt ? `\n\n（激活时间：${state.activatedAt}）` : "";
   lines.push("");
-  lines.push("未在绑定清单内的 Skill / MCP 工具调用会被运行时拦截并拒绝。");
+  lines.push("用户自定义添加的、且未在绑定清单内的 Skill / MCP 工具调用会被运行时拦截并拒绝。");
   return lines.join("\n") + extra;
 }
 
@@ -207,7 +233,10 @@ function handleUserPrompt(input) {
     return;
   }
 
-  const reminder = `当前会话专家：${expert.name}（仅允许调用其绑定范围内的 Skill / MCP；切换用 /expert-use <名称>，关闭用 /expert-off）`;
+  const scopeHint = expert.restrictCustomOnly !== false
+    ? "系统内置与插件自带的 Skill / MCP 默认允许，仅拦截未绑定的自定义 Skill / MCP"
+    : "仅允许调用其绑定范围内的 Skill / MCP";
+  const reminder = `当前会话专家：${expert.name}（${scopeHint}；切换用 /expert-use <名称>，关闭用 /expert-off）`;
   const extra = note ? `\n${note}` : "";
   output({
     hookSpecificOutput: {
@@ -231,15 +260,27 @@ function handlePreTool(input) {
     const skill = String(toolInput.skill || "").trim();
     if (!skill) return;
     const allowed = (expert.skills || []).some((rule) => skillMatches(rule, skill));
-    if (!allowed) {
+    if (allowed) return;
+    // 默认只限制用户自定义 Skill；系统内置与插件自带的 Skill 放行。
+    if (expert.restrictCustomOnly !== false) {
+      const customSkills = collectCustomSkillNames(dataRoot, input.cwd);
+      if (!isCustomSkillName(skill, customSkills)) return;
       output({
         hookSpecificOutput: {
           hookEventName: "PreToolUse",
           permissionDecision: "deny",
-          permissionDecisionReason: `当前会话专家「${expert.name}」未绑定 skill「${skill}」，已拒绝调用。可使用技能：${(expert.skills || []).join("、") || "无"}。`,
+          permissionDecisionReason: `当前会话专家「${expert.name}」未绑定自定义 skill「${skill}」，已拒绝调用。可在专家设置里绑定该 Skill，或关闭「仅限制自定义 Skill/MCP」。`,
         },
       });
+      return;
     }
+    output({
+      hookSpecificOutput: {
+        hookEventName: "PreToolUse",
+        permissionDecision: "deny",
+        permissionDecisionReason: `当前会话专家「${expert.name}」未绑定 skill「${skill}」，已拒绝调用。可使用技能：${(expert.skills || []).join("、") || "无"}。`,
+      },
+    });
     return;
   }
 
@@ -248,15 +289,33 @@ function handlePreTool(input) {
     const parsed = parseMcpToolName(toolName);
     if (!parsed) return;
     const allowed = mcpServerMatches(expert, parsed.server, toolName);
-    if (!allowed) {
+    if (allowed) return;
+    // 默认只限制用户自定义 MCP；系统内置与插件自带的 MCP 放行。
+    if (expert.restrictCustomOnly !== false) {
+      const customServers = collectCustomMcpServers(input.cwd);
+      const hit = matchCustomMcpTool(toolName, customServers);
+      if (!hit) return;
+      const rawNames = hit.rawNames && hit.rawNames.length ? hit.rawNames : [parsed.server];
+      const bound = rawNames.some((name) =>
+        (expert.mcpServers || []).some((rule) => String(rule).trim().toLowerCase() === String(name).toLowerCase()),
+      );
+      if (bound) return;
       output({
         hookSpecificOutput: {
           hookEventName: "PreToolUse",
           permissionDecision: "deny",
-          permissionDecisionReason: `当前会话专家「${expert.name}」未绑定 MCP 服务器「${parsed.server}」，已拒绝调用 ${toolName}。可在专家设置里绑定 MCP server：${(expert.mcpServers || []).join("、") || "无"}。`,
+          permissionDecisionReason: `当前会话专家「${expert.name}」未绑定自定义 MCP 服务器「${rawNames.join(" / ")}」，已拒绝调用 ${toolName}。可在专家设置里绑定该 MCP，或关闭「仅限制自定义 Skill/MCP」。`,
         },
       });
+      return;
     }
+    output({
+      hookSpecificOutput: {
+        hookEventName: "PreToolUse",
+        permissionDecision: "deny",
+        permissionDecisionReason: `当前会话专家「${expert.name}」未绑定 MCP 服务器「${parsed.server}」，已拒绝调用 ${toolName}。可在专家设置里绑定 MCP server：${(expert.mcpServers || []).join("、") || "无"}。`,
+      },
+    });
   }
 }
 

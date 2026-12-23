@@ -97,6 +97,8 @@ export function normalizeExpert(raw, builtin = false) {
     mcpTools: toArray(raw.mcpTools),
     allowAllSkills: raw.allowAllSkills === true,
     allowAllMcp: raw.allowAllMcp === true,
+    // 默认只限制用户自定义添加的 Skill/MCP；系统内置与插件自带的默认放行
+    restrictCustomOnly: raw.restrictCustomOnly !== false,
     color: toText(raw.color).trim() || "blue",
     builtin: builtin || raw.builtin === true,
     createdAt: toText(raw.createdAt) || new Date().toISOString(),

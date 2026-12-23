@@ -26,6 +26,7 @@ import {
   setExpertSessions,
 } from "../scripts/expert-store.mjs";
 import { readSessionTitles, listRecentSessions } from "../scripts/expert-sessions.mjs";
+import { listCustomSkillNames, listCustomMcpServerNames } from "../scripts/expert-sources.mjs";
 
 const SLOT_ID = "expert-status";
 
@@ -180,6 +181,7 @@ export function activate(ctx) {
     const sessionList = sessions || [];
     const titleById = {};
     for (const s of sessionList) titleById[s.sessionId] = s.title || "";
+    const cwd = sessionList.find((s) => s.sessionId === sessionId)?.workspacePath || "";
     for (const expert of experts) {
       const ids = bindings[expert.id] || [];
       expert.boundSessionIds = ids;
@@ -198,6 +200,8 @@ export function activate(ctx) {
       removedBuiltinExperts: removedBuiltinExperts(pluginRoot, dataRoot),
       librarySkills: listLibrarySkills(dataRoot),
       mcpServers: listMcpServers(),
+      customSkills: listCustomSkillNames(dataRoot, cwd),
+      customMcpServers: listCustomMcpServerNames(cwd),
       sessionBindings: bindings,
     };
   }
@@ -276,6 +280,7 @@ export function activate(ctx) {
                 mcpTools: { type: "array", items: { type: "string" } },
                 allowAllSkills: { type: "boolean" },
                 allowAllMcp: { type: "boolean" },
+                restrictCustomOnly: { type: "boolean" },
                 boundSessionIds: {
                   type: "array",
                   items: { type: "string" },

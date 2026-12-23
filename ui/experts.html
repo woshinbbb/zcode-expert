@@ -288,16 +288,22 @@
           <div class="editor-sessions" id="ed-sessions"></div>
         </div>
 
+        <label class="checklist" style="margin-top: 4px">
+          <input type="checkbox" id="ed-restrict-custom-only" checked />
+          <span>仅限制自定义 Skill / MCP（系统内置与插件自带的默认放行）</span>
+        </label>
+
         <div class="grid-2">
           <div>
             <label class="field">
-              <span>绑定的 Skills</span>
+              <span>绑定的自定义 Skills</span>
               <div class="checklist" id="ed-skills"></div>
             </label>
             <label class="field">
               <span>其它 Skill（逗号分隔，可填插件限定名或短名）</span>
               <input type="text" id="ed-skills-extra" placeholder="security-review, code-review" />
             </label>
+            <p class="muted" style="font-size: var(--font-xs); margin: 2px 0 0" id="custom-skills-hint"></p>
             <label class="checklist" style="margin-top: 8px">
               <input type="checkbox" id="ed-allow-all-skills" />
               <span>允许全部 Skills（不限制）</span>
@@ -305,13 +311,14 @@
           </div>
           <div>
             <label class="field">
-              <span>绑定的 MCP 服务器</span>
+              <span>绑定的自定义 MCP 服务器</span>
               <div class="checklist" id="ed-mcp"></div>
             </label>
             <label class="field">
               <span>其它 MCP（逗号分隔，可填 server 名）</span>
               <input type="text" id="ed-mcp-extra" placeholder="pts, crm" />
             </label>
+            <p class="muted" style="font-size: var(--font-xs); margin: 2px 0 0" id="custom-mcp-hint"></p>
             <label class="checklist" style="margin-top: 8px">
               <input type="checkbox" id="ed-allow-all-mcp" />
               <span>允许全部 MCP（不限制）</span>
@@ -366,6 +373,8 @@
           removedBuiltinExperts: [],
           librarySkills: [],
           mcpServers: [],
+          customSkills: [],
+          customMcpServers: [],
           editing: null, // expert object being edited, or null
           pendingDeleteId: null,
         };
@@ -543,9 +552,11 @@
             badges.push('<span class="badge' + (ex.builtin ? "" : " blue") + '">' + (ex.builtin ? "内置" : "用户") + "</span>");
             if (isActive) badges.push('<span class="badge green">当前</span>');
             if (ex.allowAllSkills) badges.push('<span class="badge">Skills: 全部</span>');
+            else if (ex.restrictCustomOnly !== false) badges.push('<span class="badge">Skills: 内置+插件+' + ((ex.skills || []).length ? esc(ex.skills.join(", ")) : "自定义无") + "</span>");
             else if ((ex.skills || []).length) badges.push('<span class="badge">Skills: ' + esc(ex.skills.join(", ")) + "</span>");
             else badges.push('<span class="badge">Skills: 无</span>');
             if (ex.allowAllMcp) badges.push('<span class="badge">MCP: 全部</span>');
+            else if (ex.restrictCustomOnly !== false) badges.push('<span class="badge">MCP: 内置+插件+' + ((ex.mcpServers || []).length ? esc(ex.mcpServers.join(", ")) : "自定义无") + "</span>");
             else if ((ex.mcpServers || []).length) badges.push('<span class="badge">MCP: ' + esc(ex.mcpServers.join(", ")) + "</span>");
             else badges.push('<span class="badge">MCP: 无</span>');
             if ((ex.boundSessionIds || []).length) badges.push('<span class="badge blue">绑定会话: ' + ex.boundSessionIds.length + "</span>");
@@ -709,7 +720,7 @@
 
           var mcpWrap = el("ed-mcp");
           mcpWrap.innerHTML = "";
-          var mcpNames = unique((state.mcpServers || []).concat(currentMcpSelection()));
+          var mcpNames = unique((state.mcpServers || []).concat(state.customMcpServers || []).concat(currentMcpSelection()));
           if (mcpNames.length === 0) {
             mcpWrap.innerHTML = '<span class="muted" style="font-size:var(--font-xs)">当前 ZCode 未配置 MCP server，可在下方手动填写</span>';
           } else {
@@ -755,6 +766,8 @@
             state.removedBuiltinExperts = st.removedBuiltinExperts || [];
             state.librarySkills = st.librarySkills || [];
             state.mcpServers = st.mcpServers || [];
+            state.customSkills = st.customSkills || [];
+            state.customMcpServers = st.customMcpServers || [];
             if (preferredSessionId) {
               state.sessionId = preferredSessionId;
             } else if (!state.sessionId || (state.sessions || []).every(function (s) { return s.sessionId !== state.sessionId; })) {
@@ -817,6 +830,13 @@
           }
         }
 
+        function renderCustomHints() {
+          var cs = state.customSkills || [];
+          var cm = state.customMcpServers || [];
+          el("custom-skills-hint").textContent = "检测到的自定义 Skill：" + (cs.length ? cs.join("、") : "无");
+          el("custom-mcp-hint").textContent = "检测到的自定义 MCP：" + (cm.length ? cm.join("、") : "无");
+        }
+
         function startEdit(ex) {
           var copy = ex
             ? {
@@ -830,6 +850,7 @@
                 mcpTools: (ex.mcpTools || []).slice(),
                 allowAllSkills: !!ex.allowAllSkills,
                 allowAllMcp: !!ex.allowAllMcp,
+                restrictCustomOnly: ex.restrictCustomOnly !== false,
                 boundSessionIds: (ex.boundSessionIds || []).slice(),
                 builtin: !!ex.builtin,
               }
@@ -844,6 +865,7 @@
                 mcpTools: [],
                 allowAllSkills: false,
                 allowAllMcp: false,
+                restrictCustomOnly: true,
                 boundSessionIds: [],
                 builtin: false,
               };
@@ -861,15 +883,17 @@
           el("ed-rules").value = (copy.rules || []).join("\n");
           el("ed-allow-all-skills").checked = !!copy.allowAllSkills;
           el("ed-allow-all-mcp").checked = !!copy.allowAllMcp;
+          el("ed-restrict-custom-only").checked = copy.restrictCustomOnly !== false;
           var known = unique(
             (state.librarySkills || []).map(function (s) { return s.name; })
               .concat((state.experts || []).flatMap(function (e2) { return e2.skills || []; }))
           );
           el("ed-skills-extra").value = (copy.skills || []).filter(function (s) { return known.indexOf(s) === -1 && s !== "*"; }).join(", ");
-          var knownMcp = unique(state.mcpServers || []);
+          var knownMcp = unique((state.mcpServers || []).concat(state.customMcpServers || []));
           el("ed-mcp-extra").value = (copy.mcpServers || []).filter(function (s) { return knownMcp.indexOf(s) === -1 && s !== "*"; }).join(", ");
           renderEditorChecklists();
           renderEditorSessions();
+          renderCustomHints();
           el("editor-wrap").scrollIntoView({ behavior: "smooth", block: "start" });
         }
 
@@ -934,6 +958,7 @@
             mcpTools: editing.mcpTools || [],
             allowAllSkills: el("ed-allow-all-skills").checked,
             allowAllMcp: el("ed-allow-all-mcp").checked,
+            restrictCustomOnly: el("ed-restrict-custom-only").checked,
             boundSessionIds: collectChecked("bound-session"),
           };
           try {

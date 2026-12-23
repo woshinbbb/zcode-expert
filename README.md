@@ -52,14 +52,17 @@
   - 选择当前会话（默认聚焦会话）并「设为当前」或「关闭专家」；
   - 新建 / 编辑 / 删除专家：用户专家直接删除；内置专家删除只是隐藏，可在列表下方「恢复内置专家」找回；
   - 绑定 Skill 库文件夹（扫描含 `SKILL.md` 的目录，同时写入 ZCode `skills.roots`）；
-  - 勾选或填写绑定的 Skills 与 MCP server。
+  - 勾选或填写绑定的自定义 Skills 与 MCP server；默认开启「仅限制自定义 Skill / MCP」，系统内置与插件自带的 Skill / MCP 无需逐个绑定即可使用。
   - **关于铺满屏幕**：专家面板是 ZCode 右侧栏的扩展视图，扩展 API 不支持插件直接请求全屏。使用 ZCode 自带的侧栏全屏按钮或快捷键 `Cmd/Ctrl + Shift + F` 即可把右侧面板铺满整个窗口；面板本身已按全宽自适应布局。
 
 ## 运行时行为
 
 - 激活专家后，`SessionStart`（startup/resume/clear/compact）会注入该专家的人设、规则与绑定清单。
 - `UserPromptSubmit` 每轮注入简短提醒；同时识别 `/expert:*` 命令标记，直接修改当前会话的激活状态。
-- `PreToolUse` 对 `Skill` 与 `mcp__*` 工具做白名单检查：未绑定的调用会被拒绝（`permissionDecision: deny`）。
+- `PreToolUse` 对 `Skill` 与 `mcp__*` 工具做检查：默认**只限制用户自定义添加的 Skill / MCP**，系统内置与插件自带的 Skill / MCP 默认放行；自定义项未在专家绑定清单内时会被拒绝（`permissionDecision: deny`）。
+  - 自定义 Skill 来源：`skills.roots`（含专家面板绑定的 Skill 库）、`~/.zcode/skills`、`~/.agents/skills`、工作区 `.zcode/skills` / `.agents/skills`；
+  - 自定义 MCP 来源：用户 `~/.zcode/cli/config.json`、工作区 `.zcode/config.json`、`.agents/mcp.json`（以及 `~/.agents/mcp.json`）里的 `mcp.servers` / `mcpServers`；
+  - 专家编辑面板可关闭「仅限制自定义 Skill / MCP」，此时恢复严格白名单；勾选「允许全部」则完全不限制。
 - 每个会话的状态存在 `~/.zcode/cli/plugins/data/zcode-expert@<marketplace>/sessions/<session_id>.json`，单值 `expertId` 保证一个会话同一时间只有一个专家。
 - 专家「绑定会话」通过写入这些会话状态实现：同一会话只能有一个专家，绑定新专家会替换该会话原有专家；删除专家或取消绑定会清理对应会话状态。
 - 会话标题查询是只读的，从 `~/.zcode/cli/db/db.sqlite` 的 `session` 表读取；数据库不可用时面板自动降级为短 sessionId，不影响选择/绑定功能。
