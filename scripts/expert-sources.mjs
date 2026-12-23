@@ -210,7 +210,11 @@ export function matchCustomMcpTool(toolName, customServers) {
 export function isCustomSkillName(skill, customSkillNames) {
   const s = String(skill || "").trim().toLowerCase();
   if (!s || !customSkillNames || customSkillNames.size === 0) return false;
-  if (s.includes(":") || s.includes("/")) return false; // plugin/namespaced skill
+  if (s.includes(":")) return false; // plugin-qualified skill
+  if (s.includes("/")) {
+    const tail = s.split("/").pop();
+    return !!tail && customSkillNames.has(tail);
+  }
   return customSkillNames.has(s);
 }
 

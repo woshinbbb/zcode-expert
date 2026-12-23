@@ -552,11 +552,11 @@
             badges.push('<span class="badge' + (ex.builtin ? "" : " blue") + '">' + (ex.builtin ? "内置" : "用户") + "</span>");
             if (isActive) badges.push('<span class="badge green">当前</span>');
             if (ex.allowAllSkills) badges.push('<span class="badge">Skills: 全部</span>');
-            else if (ex.restrictCustomOnly !== false) badges.push('<span class="badge">Skills: 内置+插件+' + ((ex.skills || []).length ? esc(ex.skills.join(", ")) : "自定义无") + "</span>");
+            else if (ex.restrictCustomOnly !== false) badges.push('<span class="badge">Skills: 内置/插件' + ((ex.skills || []).length ? " + " + esc(ex.skills.join(", ")) : "（自定义未绑定）") + "</span>");
             else if ((ex.skills || []).length) badges.push('<span class="badge">Skills: ' + esc(ex.skills.join(", ")) + "</span>");
             else badges.push('<span class="badge">Skills: 无</span>');
             if (ex.allowAllMcp) badges.push('<span class="badge">MCP: 全部</span>');
-            else if (ex.restrictCustomOnly !== false) badges.push('<span class="badge">MCP: 内置+插件+' + ((ex.mcpServers || []).length ? esc(ex.mcpServers.join(", ")) : "自定义无") + "</span>");
+            else if (ex.restrictCustomOnly !== false) badges.push('<span class="badge">MCP: 内置/插件' + ((ex.mcpServers || []).length ? " + " + esc(ex.mcpServers.join(", ")) : "（自定义未绑定）") + "</span>");
             else if ((ex.mcpServers || []).length) badges.push('<span class="badge">MCP: ' + esc(ex.mcpServers.join(", ")) + "</span>");
             else badges.push('<span class="badge">MCP: 无</span>');
             if ((ex.boundSessionIds || []).length) badges.push('<span class="badge blue">绑定会话: ' + ex.boundSessionIds.length + "</span>");
