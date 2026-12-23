@@ -1,6 +1,6 @@
 {
   "name": "zcode-expert",
-  "version": "0.1.3",
+  "version": "0.1.4",
   "description": "专家：为每个会话绑定唯一专家（人设 + 规则 + Skill + MCP），在输入框底部显示并选择当前专家",
   "description_i18n": {
     "zh-CN": "专家：为每个会话绑定唯一专家（人设 + 规则 + Skill + MCP），在输入框底部显示并选择当前专家。",
