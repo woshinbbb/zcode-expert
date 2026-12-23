@@ -149,7 +149,7 @@ function matchCommand(prompt) {
   }
   // Fallback: raw slash command text (if a client ever delivers it unexpanded)
   const line = text.trim();
-  const m = /(?:^|\n)\s*\/expert:(use|off|list|who)(?:\s+([^\n]*))?/i.exec(line);
+  const m = /(?:^|\n)\s*\/expert-(use|off|list|who)(?:\s+([^\n]*))?/i.exec(line);
   if (!m) return null;
   return { action: m[1].toLowerCase(), arg: (m[2] || "").trim() };
 }
@@ -164,7 +164,7 @@ function handleUserPrompt(input) {
   if (cmd) {
     if (cmd.action === "use") {
       if (!cmd.arg) {
-        note = "用法：/expert:use <专家名称或 ID>";
+        note = "用法：/expert-use <专家名称或 ID>";
       } else {
         const expert = findExpertExact(pluginRoot, dataRoot, cmd.arg);
         if (!expert) {
@@ -207,7 +207,7 @@ function handleUserPrompt(input) {
     return;
   }
 
-  const reminder = `当前会话专家：${expert.name}（仅允许调用其绑定范围内的 Skill / MCP；切换用 /expert:use <名称>，关闭用 /expert:off）`;
+  const reminder = `当前会话专家：${expert.name}（仅允许调用其绑定范围内的 Skill / MCP；切换用 /expert-use <名称>，关闭用 /expert-off）`;
   const extra = note ? `\n${note}` : "";
   output({
     hookSpecificOutput: {
