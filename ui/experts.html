@@ -134,6 +134,7 @@
       .checklist label { display: inline-flex; align-items: center; gap: 5px; font-size: var(--font-sm); }
       .section-title { font-size: var(--font-sm); text-transform: none; color: var(--sub); font-weight: 600; margin: 18px 0 8px; letter-spacing: 0.02em; }
       .empty { color: var(--sub); font-size: var(--font-sm); padding: 10px 0; }
+      .card.empty { padding: 12px 16px; }
       .toast {
         position: sticky; top: 0; z-index: 5;
         margin: 0 0 10px;
@@ -224,8 +225,6 @@
       .editor-sessions { max-height: 150px; overflow: auto; border: 1px solid var(--border); border-radius: 8px; padding: 7px 9px; background: var(--surface); }
       .editor-sessions label { display: flex; align-items: center; gap: 6px; padding: 2px 0; font-size: var(--font-sm); }
       .editor-sessions .sid { color: var(--sub); font-size: var(--font-xs); }
-      .fulltip { display: flex; align-items: center; gap: 7px; margin: 0 0 12px; padding: 7px 10px; border-radius: 8px; background: var(--accent-bg); color: var(--accent); font-size: var(--font-xs); }
-      .fulltip button { padding: 2px 8px; font-size: var(--font-xs); }
     </style>
   </head>
   <body>
@@ -240,10 +239,6 @@
         </div>
       </div>
       <p class="sub" id="session-info">正在加载…</p>
-
-      <div class="fulltip" id="fulltip">
-        <span>专家面板属于右侧栏视图，插件无法直接把它变成独立窗口。想铺满整个窗口：按 <strong>Cmd/Ctrl + Shift + F</strong>，或点右侧栏顶部的全屏按钮（面板内已按全宽自适应）。</span>
-      </div>
 
       <div class="card" id="session-card">
         <div class="session-bar">
@@ -336,18 +331,13 @@
 
       <div class="section-title">专家列表</div>
       <div id="expert-list"></div>
-      <div id="removed-builtin" class="hidden" style="margin-top: 8px">
-        <span class="muted" style="font-size: var(--font-xs)">已移除的内置专家：</span>
-        <span id="removed-builtin-names" class="muted" style="font-size: var(--font-xs)"></span>
-        <button id="btn-restore-builtin" class="sm" style="margin-left: 6px">恢复内置专家</button>
-      </div>
-
       <div class="divider"></div>
       <div class="section-title">Skill 库（绑定文件夹）</div>
       <div class="card">
         <div class="row">
           <input type="text" id="skill-root-input" placeholder="输入 Skill 库文件夹路径，例如 ~/skills 或 /Users/me/skill库" style="flex:1; min-width: 220px" />
           <button id="btn-bind-root" class="primary">绑定文件夹</button>
+          <button id="btn-refresh-skills" title="重新扫描 Skill 库文件夹">刷新</button>
         </div>
         <p class="muted" style="font-size: var(--font-xs); margin: 8px 0 2px">
           绑定的文件夹会写入 ZCode 的 skills.roots 配置，扫到其中包含 SKILL.md 的目录作为可选 skill。
@@ -370,7 +360,6 @@
           sessionId: null,
           sessionBindings: {},
           skillRoots: [],
-          removedBuiltinExperts: [],
           librarySkills: [],
           mcpServers: [],
           customSkills: [],
@@ -448,40 +437,43 @@
         function sessionLabel(s) {
           if (!s) return "";
           var title = (s.title || "").trim();
-          if (!title) return s.sessionId || "";
-          var shortId = s.sessionId ? s.sessionId.slice(0, 14) + "…" : "";
-          return title + (shortId ? "  (" + shortId + ")" : "");
+          var project = (s.projectName || "").trim();
+          if (project && title) return project + "/" + title;
+          if (title) return title;
+          if (project) return project + "/" + (s.sessionId ? s.sessionId.slice(0, 14) + "…" : "");
+          return s.sessionId || "";
         }
 
-        function sessionTitleById(id) {
+        function sessionById(id) {
           var sessions = state.sessions || [];
           for (var i = 0; i < sessions.length; i++) {
-            if (sessions[i].sessionId === id) return sessions[i].title || "";
+            if (sessions[i].sessionId === id) return sessions[i];
           }
-          var expert = (state.experts || []).find(function (e2) {
-            return (e2.boundSessions || []).some(function (b) { return b.sessionId === id && b.title; });
-          });
-          if (expert) {
-            var b = (expert.boundSessions || []).find(function (x) { return x.sessionId === id; });
-            if (b && b.title) return b.title;
+          for (var j = 0; j < (state.experts || []).length; j++) {
+            var ex = state.experts[j];
+            var bs = (ex.boundSessions || []).find(function (b) { return b.sessionId === id; });
+            if (bs) return { sessionId: id, title: bs.title || "", projectName: bs.projectName || "" };
           }
-          return "";
+          return null;
+        }
+
+        function sessionLabelById(id) {
+          var s = sessionById(id);
+          return s ? sessionLabel(s) : (id || "");
         }
 
         function sessionChip(sessionId, extraClass) {
-          var title = sessionTitleById(sessionId);
-          var label = title || sessionId;
+          var label = sessionLabelById(sessionId);
           return '<span class="session-chip' + (extraClass ? " " + extraClass : "") + '" title="' + esc(sessionId) + '">' +
-            esc(label) + (title ? ' <span class="sid">' + esc(sessionId.slice(0, 14)) + '…</span>' : "") + "</span>";
+            esc(label || sessionId) + "</span>";
         }
 
         function renderSession() {
           var sessions = state.sessions || [];
           var focused = state.focusedSessionId || state.sessionId;
-          var activeTitle = sessionTitleById(state.sessionId);
           el("session-info").textContent = state.sessionId
-            ? "当前会话：" + (activeTitle || state.sessionId) + "（每个会话只能激活一个专家）"
-            : focused ? "当前会话：" + (sessionTitleById(focused) || focused) : "未检测到可用会话，请先在左侧打开一个会话";
+            ? "当前会话：" + (sessionLabelById(state.sessionId) || state.sessionId) + "（每个会话只能激活一个专家）"
+            : focused ? "当前会话：" + (sessionLabelById(focused) || focused) : "未检测到可用会话，请先在左侧打开一个会话";
 
           var sel = el("session-select");
           sel.innerHTML = "";
@@ -540,7 +532,6 @@
           list.innerHTML = "";
           if (!state.experts || state.experts.length === 0) {
             list.innerHTML = '<div class="card empty">还没有专家，点击右上角「+ 新建专家」创建一个。</div>';
-            renderRemovedBuiltin();
             return;
           }
           state.experts.forEach(function (ex) {
@@ -571,9 +562,8 @@
                     var ids = ex.boundSessionIds || [];
                     if (!ids.length) return '<div class="bound-list"><span class="muted" style="font-size:var(--font-xs)">未绑定会话</span></div>';
                     return '<div class="bound-list">' + ids.map(function (id) {
-                      return '<span class="session-chip clickable" data-session-id="' + esc(id) + '" title="查看该会话">' +
-                        esc(sessionTitleById(id) || id) +
-                        (sessionTitleById(id) ? ' <span class="sid">' + esc(id.slice(0, 14)) + '…</span>' : "") +
+                      return '<span class="session-chip clickable" data-session-id="' + esc(id) + '" title="' + esc(id) + '">' +
+                        esc(sessionLabelById(id) || id) +
                         "</span>";
                     }).join("") + "</div>";
                   })() +
@@ -603,7 +593,7 @@
               confirmRow.innerHTML =
                 '<span class="confirm-text">' +
                 esc(ex.builtin
-                  ? "隐藏内置专家「" + ex.name + "」？可在列表下方恢复。"
+                  ? "隐藏内置专家「" + ex.name + "」？"
                   : "确定删除专家「" + ex.name + "」吗？") +
                 "</span>";
               var btnYes = document.createElement("button");
@@ -624,7 +614,7 @@
               var btnDel = document.createElement("button");
               btnDel.className = "sm danger";
               btnDel.textContent = "删除";
-              if (ex.builtin) btnDel.title = "删除内置专家只是隐藏，可在列表下方恢复";
+              if (ex.builtin) btnDel.title = "删除内置专家只是隐藏";
               btnDel.addEventListener("click", function () {
                 // 用面板内二次确认代替 window.confirm：视图沙箱可能屏蔽原生确认框
                 state.pendingDeleteId = ex.id;
@@ -635,17 +625,6 @@
             card.appendChild(actions);
             list.appendChild(card);
           });
-          renderRemovedBuiltin();
-        }
-
-        function renderRemovedBuiltin() {
-          var removed = state.removedBuiltinExperts || [];
-          var wrap = el("removed-builtin");
-          if (!wrap) return;
-          wrap.classList.toggle("hidden", removed.length === 0);
-          el("removed-builtin-names").textContent = removed
-            .map(function (e) { return e.name + "（" + e.id + "）"; })
-            .join("、");
         }
 
         function renderSkillLibrary() {
@@ -763,7 +742,6 @@
             state.sessionBindings = st.sessionBindings || {};
             state.focusedSessionId = st.focusedSessionId || null;
             state.skillRoots = st.skillRoots || [];
-            state.removedBuiltinExperts = st.removedBuiltinExperts || [];
             state.librarySkills = st.librarySkills || [];
             state.mcpServers = st.mcpServers || [];
             state.customSkills = st.customSkills || [];
@@ -775,8 +753,11 @@
             }
             state.activeSessionId = state.sessionId;
             renderAll();
+            if (state.editing) renderEditorChecklists();
+            return true;
           } catch (err) {
             toast("加载失败：" + (err && err.message ? err.message : err), "error");
+            return false;
           }
         }
 
@@ -812,21 +793,11 @@
           state.pendingDeleteId = null;
           try {
             var res = await call("delete-expert", { expertId: ex.id });
-            toast(res.kind === "builtin" ? "已移除内置专家（可恢复）：" + ex.name : "已删除：" + ex.name, "ok");
+            toast(res.kind === "builtin" ? "已隐藏内置专家：" + ex.name : "已删除：" + ex.name, "ok");
             await refresh(state.sessionId);
           } catch (err) {
             toast("删除失败：" + (err && err.message ? err.message : err), "error");
             renderExperts();
-          }
-        }
-
-        async function restoreBuiltin() {
-          try {
-            await call("restore-builtin-experts", {});
-            toast("已恢复内置专家", "ok");
-            await refresh(state.sessionId);
-          } catch (err) {
-            toast("恢复失败：" + (err && err.message ? err.message : err), "error");
           }
         }
 
@@ -1003,7 +974,9 @@
         el("btn-save-expert").addEventListener("click", saveExpert);
         el("btn-cancel-edit").addEventListener("click", cancelEdit);
         el("btn-bind-root").addEventListener("click", bindRoot);
-        el("btn-restore-builtin").addEventListener("click", restoreBuiltin);
+        el("btn-refresh-skills").addEventListener("click", async function () {
+          if (await refresh(state.sessionId)) toast("已刷新 Skill 库", "ok");
+        });
         el("session-select").addEventListener("change", function (ev) {
           state.sessionId = ev.target.value || null;
           refresh(state.sessionId);

@@ -12,8 +12,6 @@ import {
   clearSessionExpert,
   saveUserExpert,
   deleteExpert,
-  restoreBuiltinExperts,
-  removedBuiltinExperts,
   getSettings,
   listLibrarySkills,
   listMcpServers,
@@ -25,7 +23,7 @@ import {
   listSessionAssignments,
   setExpertSessions,
 } from "../scripts/expert-store.mjs";
-import { readSessionTitles, listRecentSessions } from "../scripts/expert-sessions.mjs";
+import { readSessionTitles, listRecentSessions, projectNameFromPath } from "../scripts/expert-sessions.mjs";
 import { listCustomSkillNames, listCustomMcpServerNames } from "../scripts/expert-sources.mjs";
 
 const SLOT_ID = "expert-status";
@@ -124,14 +122,18 @@ export function activate(ctx) {
     const titles = readSessionTitles(sessions.map((s) => s.sessionId));
     return sessions.map((s) => {
       const meta = titles[s.sessionId] || {};
+      const workspacePath = s.workspace?.workspacePath || "";
+      const projectPath = meta.projectPath || workspacePath || meta.directory || "";
       return {
         sessionId: s.sessionId,
         title: meta.title || "",
         isDraft: !!s.isDraft,
         focused: !!s.focused,
-        workspacePath: s.workspace?.workspacePath || "",
+        workspacePath,
         workspaceIdentity: s.workspace?.workspaceIdentity || "",
         directory: meta.directory || "",
+        projectPath,
+        projectName: meta.projectName || projectNameFromPath(projectPath),
         updatedAt: meta.timeUpdated || 0,
       };
     });
@@ -142,7 +144,12 @@ export function activate(ctx) {
     for (const session of visible) merged.set(session.sessionId, session);
     for (const session of listRecentSessions(120)) {
       if (merged.has(session.sessionId)) continue;
-      merged.set(session.sessionId, session);
+      const projectPath = session.projectPath || session.workspacePath || session.directory || "";
+      merged.set(session.sessionId, {
+        ...session,
+        projectPath,
+        projectName: session.projectName || projectNameFromPath(projectPath),
+      });
     }
     // 专属会话或已绑定会话即使不在最近列表中，也要能出现在选择器里
     const bindings = listSessionAssignments(dataRoot);
@@ -154,6 +161,7 @@ export function activate(ctx) {
       const assignedMeta = readSessionTitles(assignedIds);
       for (const id of assignedIds) {
         const meta = assignedMeta[id] || {};
+        const projectPath = meta.projectPath || meta.directory || "";
         merged.set(id, {
           sessionId: id,
           title: meta.title || "",
@@ -162,6 +170,8 @@ export function activate(ctx) {
           workspacePath: meta.directory || "",
           workspaceIdentity: "",
           directory: meta.directory || "",
+          projectPath,
+          projectName: meta.projectName || projectNameFromPath(projectPath),
           updatedAt: meta.timeUpdated || 0,
           onlyAssigned: true,
         });
@@ -180,7 +190,11 @@ export function activate(ctx) {
     const bindings = listSessionAssignments(dataRoot);
     const sessionList = sessions || [];
     const titleById = {};
-    for (const s of sessionList) titleById[s.sessionId] = s.title || "";
+    const projectById = {};
+    for (const s of sessionList) {
+      titleById[s.sessionId] = s.title || "";
+      projectById[s.sessionId] = s.projectName || "";
+    }
     const cwd = sessionList.find((s) => s.sessionId === sessionId)?.workspacePath || "";
     for (const expert of experts) {
       const ids = bindings[expert.id] || [];
@@ -188,6 +202,7 @@ export function activate(ctx) {
       expert.boundSessions = ids.map((id) => ({
         sessionId: id,
         title: titleById[id] || "",
+        projectName: projectById[id] || "",
       }));
     }
     const activeExpert = sessionId ? getSessionExpert(pluginRoot, dataRoot, sessionId) : null;
@@ -197,7 +212,6 @@ export function activate(ctx) {
       activeExpert,
       activeSessionId: sessionId || null,
       skillRoots: settings.skillRoots,
-      removedBuiltinExperts: removedBuiltinExperts(pluginRoot, dataRoot),
       librarySkills: listLibrarySkills(dataRoot),
       mcpServers: listMcpServers(),
       customSkills: listCustomSkillNames(dataRoot, cwd),
@@ -335,15 +349,6 @@ export function activate(ctx) {
           const result = deleteExpert(pluginRoot, dataRoot, expertId);
           await refreshAllVisible();
           return { ok: true, ...result };
-        },
-      },
-      "restore-builtin-experts": {
-        description: "恢复所有被删除（隐藏）的内置专家",
-        inputSchema: { type: "object", properties: {} },
-        run: async () => {
-          restoreBuiltinExperts(dataRoot);
-          await refreshAllVisible();
-          return { ok: true, experts: listExperts(pluginRoot, dataRoot) };
         },
       },
       "bind-skill-library": {

@@ -15,9 +15,19 @@ function dbPath(env = process.env) {
   return path.join(os.homedir(), ".zcode", "cli", "db", "db.sqlite");
 }
 
+function projectDbPath(env = process.env) {
+  const explicit = env.ZCODE_TASKS_DB_PATH || env.ZCODE_PROJECT_DB_PATH;
+  if (explicit && String(explicit).trim()) return String(explicit).trim();
+  return path.join(os.homedir(), ".zcode", "v2", "tasks-index.sqlite");
+}
+
 let cachedDb = null;
 let cachedDbPath = "";
 let cachedDbMtime = 0;
+
+let cachedProjectDb = null;
+let cachedProjectDbPath = "";
+let cachedProjectDbMtime = 0;
 
 function openDb() {
   const p = dbPath();
@@ -45,6 +55,83 @@ function openDb() {
   }
 }
 
+function openProjectDb() {
+  const p = projectDbPath();
+  let stat = null;
+  try {
+    stat = require("node:fs").statSync(p);
+  } catch {
+    return null;
+  }
+  if (cachedProjectDb && cachedProjectDbPath === p && cachedProjectDbMtime === stat.mtimeMs) {
+    return cachedProjectDb;
+  }
+  try {
+    cachedProjectDb?.close?.();
+  } catch {
+    /* ignore */
+  }
+  cachedProjectDb = null;
+  cachedProjectDbPath = p;
+  cachedProjectDbMtime = stat.mtimeMs;
+  try {
+    const { DatabaseSync } = require("node:sqlite");
+    cachedProjectDb = new DatabaseSync(p, { readOnly: true });
+    return cachedProjectDb;
+  } catch {
+    return null;
+  }
+}
+
+function normalizePathKey(p) {
+  return String(p || "").replace(/\\/g, "/").replace(/\/+$/, "");
+}
+
+/**
+ * Resolve ZCode project display names from the local tasks-index database.
+ * Returns a map: rootPath -> project name. Best effort; empty map on failure.
+ */
+export function readProjectNamesByRoot() {
+  const db = openProjectDb();
+  const out = {};
+  if (!db) return out;
+  try {
+    const rows = db
+      .prepare(
+        `select p.name as name, r.root_path as root_path
+         from projects p join project_roots r on r.project_id = p.project_id
+         where p.deleted = 0`,
+      )
+      .all();
+    for (const row of rows || []) {
+      const key = normalizePathKey(row.root_path);
+      const name = typeof row.name === "string" ? row.name.trim() : "";
+      if (key && name && !out[key]) out[key] = name;
+    }
+  } catch {
+    /* schema may vary between ZCode versions */
+  }
+  return out;
+}
+
+function projectNameForPath(rootPath, cache) {
+  const key = normalizePathKey(rootPath);
+  if (!key) return "";
+  if (cache && cache[key]) return cache[key];
+  // Prefer longest matching project root (projects may contain nested roots)
+  let best = "";
+  let bestLen = -1;
+  for (const [root, name] of Object.entries(cache || {})) {
+    if (key === root || key.startsWith(root + "/")) {
+      if (root.length > bestLen) {
+        best = name;
+        bestLen = root.length;
+      }
+    }
+  }
+  return best || projectNameFromPath(rootPath);
+}
+
 function rowTitle(row) {
   const value = row?.title;
   return typeof value === "string" ? value.trim() : "";
@@ -61,19 +148,25 @@ export function readSessionTitles(sessionIds) {
   const db = openDb();
   if (!db) return out;
   try {
+    const projectNames = readProjectNamesByRoot();
     const placeholders = ids.map(() => "?").join(",");
     const rows = db
       .prepare(
-        `select id, title, directory, time_updated, parent_id, task_type, time_archived, time_deleted
+        `select id, title, directory, owner_project_path, time_updated, parent_id, task_type, time_archived, time_deleted
          from session where id in (${placeholders})`,
       )
       .all(...ids);
     for (const row of rows || []) {
       const id = String(row.id || "").trim();
       if (!id) continue;
+      const projectPath = typeof row.owner_project_path === "string" && row.owner_project_path.trim()
+        ? row.owner_project_path.trim()
+        : (typeof row.directory === "string" ? row.directory : "");
       out[id] = {
         title: rowTitle(row),
         directory: typeof row.directory === "string" ? row.directory : "",
+        projectPath,
+        projectName: projectNameForPath(projectPath, projectNames),
         timeUpdated: Number(row.time_updated) || 0,
         parentId: row.parent_id ? String(row.parent_id) : "",
         taskType: typeof row.task_type === "string" ? row.task_type : "",
@@ -94,9 +187,10 @@ export function listRecentSessions(limit = 80) {
   const db = openDb();
   if (!db) return [];
   try {
+    const projectNames = readProjectNamesByRoot();
     const rows = db
       .prepare(
-        `select id, title, directory, time_updated, parent_id, task_type
+        `select id, title, directory, owner_project_path, time_updated, parent_id, task_type
          from session
          where time_deleted is null
            and (parent_id is null or parent_id = '')
@@ -105,19 +199,33 @@ export function listRecentSessions(limit = 80) {
          limit ?`,
       )
       .all(Math.max(1, Math.min(500, Number(limit) || 80)));
-    return (rows || []).map((row) => ({
-      sessionId: String(row.id || "").trim(),
-      title: rowTitle(row),
-      directory: typeof row.directory === "string" ? row.directory : "",
-      workspacePath: typeof row.directory === "string" ? row.directory : "",
+    return (rows || []).map((row) => {
+      const projectPath = typeof row.owner_project_path === "string" && row.owner_project_path.trim()
+        ? row.owner_project_path.trim()
+        : (typeof row.directory === "string" ? row.directory : "");
+      return {
+        sessionId: String(row.id || "").trim(),
+        title: rowTitle(row),
+        directory: typeof row.directory === "string" ? row.directory : "",
+        projectPath,
+        projectName: projectNameForPath(projectPath, projectNames),
+        workspacePath: typeof row.directory === "string" ? row.directory : "",
       focused: false,
       isDraft: false,
-      archived: false,
-      unlisted: true,
-      updatedAt: Number(row.time_updated) || 0,
-    }));
+        archived: false,
+        unlisted: true,
+        updatedAt: Number(row.time_updated) || 0,
+      };
+    });
   } catch {
     return [];
   }
 }
 
+
+/** Last path segment, matching ZCode's sidebar project label. */
+export function projectNameFromPath(p) {
+  const cleaned = String(p || "").replace(/\\/g, "/").replace(/\/+$/, "");
+  const parts = cleaned.split("/").filter(Boolean);
+  return parts[parts.length - 1] || cleaned || "";
+}
