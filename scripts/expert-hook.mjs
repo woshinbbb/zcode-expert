@@ -8,6 +8,7 @@ import {
   listExperts,
   getSessionExpert,
   getSessionState,
+  isSessionExplicit,
   findExpertExact,
   setSessionExpert,
   clearSessionExpert,
@@ -21,8 +22,20 @@ import {
   isCustomSkillName,
   sanitizeMcpNamePart,
 } from "./expert-sources.mjs";
+import { sessionProjectPath } from "./expert-sessions.mjs";
 
 const MODE = process.argv[2] || "";
+
+const pluginRoot = defaultPluginRoot();
+const dataRoot = defaultDataDir();
+
+// 显式会话状态（用户选择 / 关闭）优先；否则按会话所在项目文件夹匹配项目默认专家。
+function resolveSessionExpert(sessionId, input) {
+  return getSessionExpert(pluginRoot, dataRoot, sessionId, {
+    cwd: input?.cwd || "",
+    projectPathLookup: sessionProjectPath,
+  });
+}
 
 function readStdin() {
   try {
@@ -42,9 +55,6 @@ function parseInput() {
     return { prompt: raw };
   }
 }
-
-const pluginRoot = defaultPluginRoot();
-const dataRoot = defaultDataDir();
 
 function output(obj) {
   process.stdout.write(JSON.stringify(obj) + "\n");
@@ -154,13 +164,14 @@ function personaBlock(expert, state) {
 function handleSessionStart(input) {
   const sessionId = input.session_id;
   if (!sessionId) return;
-  const expert = getSessionExpert(pluginRoot, dataRoot, sessionId);
+  const expert = resolveSessionExpert(sessionId, input);
   if (!expert) return;
   const state = getSessionState(dataRoot, sessionId);
+  const source = state && state.explicit === true ? state : null;
   output({
     hookSpecificOutput: {
       hookEventName: "SessionStart",
-      additionalContext: personaBlock(expert, state),
+      additionalContext: personaBlock(expert, source),
     },
   });
 }
@@ -207,7 +218,7 @@ function handleUserPrompt(input) {
       clearSessionExpert(dataRoot, sessionId);
       note = "已关闭当前会话专家，不再注入人设、不再拦截 Skill / MCP。";
     } else if (cmd.action === "list" || cmd.action === "who") {
-      const active = getSessionExpert(pluginRoot, dataRoot, sessionId);
+      const active = resolveSessionExpert(sessionId, input);
       const all = listExperts(pluginRoot, dataRoot);
       const lines = [`当前专家：${active ? active.name : "未选择"}`];
       if (all.length > 0) {
@@ -220,7 +231,7 @@ function handleUserPrompt(input) {
     }
   }
 
-  const expert = getSessionExpert(pluginRoot, dataRoot, sessionId);
+  const expert = resolveSessionExpert(sessionId, input);
   if (!expert) {
     if (note) {
       output({
@@ -236,7 +247,8 @@ function handleUserPrompt(input) {
   const scopeHint = expert.restrictCustomOnly !== false
     ? "系统内置与插件自带的 Skill / MCP 默认允许，仅拦截未绑定的自定义 Skill / MCP"
     : "仅允许调用其绑定范围内的 Skill / MCP";
-  const reminder = `当前会话专家：${expert.name}（${scopeHint}；切换用 /expert-use <名称>，关闭用 /expert-off）`;
+  const sourceHint = isSessionExplicit(dataRoot, sessionId) ? "" : " · 项目默认";
+  const reminder = `当前会话专家：${expert.name}${sourceHint}（${scopeHint}；切换用 /expert-use <名称>，关闭用 /expert-off）`;
   const extra = note ? `\n${note}` : "";
   output({
     hookSpecificOutput: {
@@ -249,7 +261,7 @@ function handleUserPrompt(input) {
 function handlePreTool(input) {
   const sessionId = input.session_id;
   if (!sessionId) return;
-  const expert = getSessionExpert(pluginRoot, dataRoot, sessionId);
+  const expert = resolveSessionExpert(sessionId, input);
   if (!expert) return;
 
   const toolName = String(input.tool_name || "");

@@ -225,6 +225,12 @@
       .editor-sessions { max-height: 150px; overflow: auto; border: 1px solid var(--border); border-radius: 8px; padding: 7px 9px; background: var(--surface); }
       .editor-sessions label { display: flex; align-items: center; gap: 6px; padding: 2px 0; font-size: var(--font-sm); }
       .editor-sessions .sid { color: var(--sub); font-size: var(--font-xs); }
+      .project-chip {
+        display: inline-flex; align-items: center; gap: 4px; max-width: 100%;
+        border: 1px solid var(--border); border-radius: 999px; padding: 2px 9px;
+        font-size: var(--font-xs); color: var(--sub); background: var(--surface-2);
+      }
+      .project-chip.active { color: var(--accent); border-color: transparent; background: var(--accent-bg); }
     </style>
   </head>
   <body>
@@ -278,6 +284,14 @@
           <span>规则（每行一条）</span>
           <textarea id="ed-rules" rows="3" placeholder="不臆造漏洞，必须有依据&#10;结论按 严重/高/中/低 分级"></textarea>
         </label>
+        <div class="field">
+          <span>绑定项目文件夹（该目录及其子目录下新开的会话默认使用此专家；已单独设置/关闭专家的会话不受影响）</span>
+          <div class="editor-sessions" id="ed-projects"></div>
+          <div class="row" style="margin-top: 6px">
+            <input type="text" id="ed-project-input" placeholder="输入项目文件夹路径，例如 ~/work/my-project 或 /Users/me/project" style="flex:1; min-width: 200px" />
+            <button id="btn-add-project-path" class="sm">添加项目文件夹</button>
+          </div>
+        </div>
         <div class="field">
           <span>绑定会话（可多选，绑定后作为这些会话的默认专家，在会话启动/恢复时生效）</span>
           <div class="editor-sessions" id="ed-sessions"></div>
@@ -354,11 +368,13 @@
         var state = {
           experts: [],
           activeExpert: null,
+          activeExplicit: false,
           activeSessionId: null,
           sessions: [],
           focusedSessionId: null,
           sessionId: null,
           sessionBindings: {},
+          projects: [],
           skillRoots: [],
           librarySkills: [],
           mcpServers: [],
@@ -496,7 +512,8 @@
 
           var active = state.activeExpert;
           el("active-expert-line").innerHTML = active
-            ? '<span class="active-pill">● ' + esc(active.name) + "</span>"
+            ? '<span class="active-pill">● ' + esc(active.name) + "</span>" +
+              (state.activeExplicit ? "" : ' <span class="muted" style="font-size:var(--font-xs)">（按项目默认）</span>')
             : '<span class="muted">未选择专家</span>';
           el("btn-clear").classList.toggle("hidden", !active);
 
@@ -551,6 +568,7 @@
             else if ((ex.mcpServers || []).length) badges.push('<span class="badge">MCP: ' + esc(ex.mcpServers.join(", ")) + "</span>");
             else badges.push('<span class="badge">MCP: 无</span>');
             if ((ex.boundSessionIds || []).length) badges.push('<span class="badge blue">绑定会话: ' + ex.boundSessionIds.length + "</span>");
+            if ((ex.projectPaths || []).length) badges.push('<span class="badge blue">绑定项目: ' + ex.projectPaths.length + "</span>");
 
             card.innerHTML =
               '<div class="expert-card">' +
@@ -558,6 +576,13 @@
                   '<div class="expert-name">' + esc(ex.name) + ' <span class="muted mono" style="font-weight:400">' + esc(ex.id) + "</span></div>" +
                   (ex.description ? '<div class="expert-desc">' + esc(ex.description) + "</div>" : "") +
                   '<div class="badges">' + badges.join("") + "</div>" +
+                  (function () {
+                    var paths = ex.projectPaths || [];
+                    if (!paths.length) return "";
+                    return '<div class="bound-list">' + paths.map(function (p) {
+                      return '<span class="project-chip" title="' + esc(p) + '">📁 ' + esc(p) + "</span>";
+                    }).join("") + "</div>";
+                  })() +
                   (function () {
                     var ids = ex.boundSessionIds || [];
                     if (!ids.length) return '<div class="bound-list"><span class="muted" style="font-size:var(--font-xs)">未绑定会话</span></div>';
@@ -738,6 +763,8 @@
             var st = await call("get-state", preferredSessionId ? { sessionId: preferredSessionId } : {});
             state.experts = st.experts || [];
             state.activeExpert = st.activeExpert || null;
+            state.activeExplicit = !!st.activeExplicit;
+            state.projects = st.projects || [];
             state.sessions = st.sessions || [];
             state.sessionBindings = st.sessionBindings || {};
             state.focusedSessionId = st.focusedSessionId || null;
@@ -753,7 +780,11 @@
             }
             state.activeSessionId = state.sessionId;
             renderAll();
-            if (state.editing) renderEditorChecklists();
+            if (state.editing) {
+              renderEditorChecklists();
+              renderEditorProjects();
+              renderEditorSessions();
+            }
             return true;
           } catch (err) {
             toast("加载失败：" + (err && err.message ? err.message : err), "error");
@@ -822,6 +853,7 @@
                 allowAllSkills: !!ex.allowAllSkills,
                 allowAllMcp: !!ex.allowAllMcp,
                 restrictCustomOnly: ex.restrictCustomOnly !== false,
+                projectPaths: (ex.projectPaths || []).slice(),
                 boundSessionIds: (ex.boundSessionIds || []).slice(),
                 builtin: !!ex.builtin,
               }
@@ -837,6 +869,7 @@
                 allowAllSkills: false,
                 allowAllMcp: false,
                 restrictCustomOnly: true,
+                projectPaths: [],
                 boundSessionIds: [],
                 builtin: false,
               };
@@ -862,7 +895,9 @@
           el("ed-skills-extra").value = (copy.skills || []).filter(function (s) { return known.indexOf(s) === -1 && s !== "*"; }).join(", ");
           var knownMcp = unique((state.mcpServers || []).concat(state.customMcpServers || []));
           el("ed-mcp-extra").value = (copy.mcpServers || []).filter(function (s) { return knownMcp.indexOf(s) === -1 && s !== "*"; }).join(", ");
+          el("ed-project-input").value = "";
           renderEditorChecklists();
+          renderEditorProjects();
           renderEditorSessions();
           renderCustomHints();
           el("editor-wrap").scrollIntoView({ behavior: "smooth", block: "start" });
@@ -871,6 +906,71 @@
         function cancelEdit() {
           state.editing = null;
           el("editor-wrap").classList.add("hidden");
+        }
+
+        function renderEditorProjects() {
+          var wrap = el("ed-projects");
+          if (!wrap) return;
+          wrap.innerHTML = "";
+          var selected = (state.editing && state.editing.projectPaths) || [];
+          var projects = state.projects || [];
+          // 已绑定的路径 + ZCode 已知项目，都提供复选框
+          var knownPaths = [];
+          var seen = {};
+          function addPath(pathText, label) {
+            var key = String(pathText || "").toLowerCase();
+            if (!key || seen[key]) return;
+            seen[key] = true;
+            knownPaths.push({ path: pathText, label: label || pathText });
+          }
+          selected.forEach(function (p) { addPath(p, p); });
+          projects.forEach(function (p) {
+            addPath(p.rootPath, (p.name ? p.name + " — " : "") + p.rootPath);
+          });
+          if (knownPaths.length === 0) {
+            wrap.innerHTML = '<span class="muted" style="font-size:var(--font-xs)">暂无已知项目；可在下方输入项目文件夹路径后点击「添加项目文件夹」</span>';
+            return;
+          }
+          knownPaths.forEach(function (item) {
+            var label = document.createElement("label");
+            var input = document.createElement("input");
+            input.type = "checkbox";
+            input.dataset.group = "project-path";
+            input.value = item.path;
+            input.checked = selected.some(function (p) {
+              return String(p).toLowerCase() === String(item.path).toLowerCase();
+            });
+            var text = document.createElement("span");
+            text.className = "session-title";
+            text.textContent = item.label;
+            text.title = item.path;
+            label.appendChild(input);
+            label.appendChild(text);
+            wrap.appendChild(label);
+          });
+        }
+
+        function readCheckedProjectPaths() {
+          var out = [];
+          var wrap = el("ed-projects");
+          if (wrap) {
+            var inputs = wrap.querySelectorAll('input[type="checkbox"][data-group="project-path"]');
+            inputs.forEach(function (i) { if (i.checked) out.push(i.value); });
+          }
+          return out;
+        }
+
+        function addProjectPath() {
+          var input = el("ed-project-input");
+          var pathText = input.value.trim();
+          if (!pathText) { toast("请输入项目文件夹路径", "error"); return; }
+          if (!state.editing) return;
+          var paths = unique(readCheckedProjectPaths());
+          var exists = paths.some(function (p) { return String(p).toLowerCase() === pathText.toLowerCase(); });
+          if (!exists) paths.push(pathText);
+          state.editing.projectPaths = paths;
+          input.value = "";
+          renderEditorProjects();
         }
 
         function renderEditorSessions() {
@@ -930,6 +1030,7 @@
             allowAllSkills: el("ed-allow-all-skills").checked,
             allowAllMcp: el("ed-allow-all-mcp").checked,
             restrictCustomOnly: el("ed-restrict-custom-only").checked,
+            projectPaths: unique(collectChecked("project-path")),
             boundSessionIds: collectChecked("bound-session"),
           };
           try {
@@ -974,6 +1075,10 @@
         el("btn-save-expert").addEventListener("click", saveExpert);
         el("btn-cancel-edit").addEventListener("click", cancelEdit);
         el("btn-bind-root").addEventListener("click", bindRoot);
+        el("btn-add-project-path").addEventListener("click", addProjectPath);
+        el("ed-project-input").addEventListener("keydown", function (ev) {
+          if (ev.key === "Enter") { ev.preventDefault(); addProjectPath(); }
+        });
         el("btn-refresh-skills").addEventListener("click", async function () {
           if (await refresh(state.sessionId)) toast("已刷新 Skill 库", "ok");
         });

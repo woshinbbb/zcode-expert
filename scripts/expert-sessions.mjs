@@ -132,6 +132,69 @@ function projectNameForPath(rootPath, cache) {
   return best || projectNameFromPath(rootPath);
 }
 
+/**
+ * List known ZCode projects with their root folders (for the project-folder binding UI).
+ * Best effort: returns [] when the tasks index database is unavailable.
+ */
+export function listProjects() {
+  const db = openProjectDb();
+  if (!db) return [];
+  try {
+    const rows = db
+      .prepare(
+        `select p.project_id as project_id, p.name as name, r.root_path as root_path,
+                r.is_primary as is_primary
+         from projects p join project_roots r on r.project_id = p.project_id
+         where p.deleted = 0
+         order by p.updated_at desc, p.position asc, r.is_primary desc, r.position asc`,
+      )
+      .all();
+    const out = [];
+    const seen = new Set();
+    for (const row of rows || []) {
+      const rootPath = normalizePathKey(row.root_path);
+      const name = typeof row.name === "string" ? row.name.trim() : "";
+      if (!rootPath) continue;
+      const key = `${rootPath.toLowerCase()}`;
+      if (seen.has(key)) continue;
+      seen.add(key);
+      out.push({
+        projectId: String(row.project_id || ""),
+        name: name || projectNameFromPath(rootPath),
+        rootPath,
+        isPrimary: !!row.is_primary,
+      });
+    }
+    return out;
+  } catch {
+    /* schema may vary between ZCode versions */
+    return [];
+  }
+}
+
+/** Project folder recorded for a session (owner_project_path, falling back to directory). */
+export function sessionProjectPath(sessionId) {
+  const id = String(sessionId || "").trim();
+  if (!id) return "";
+  const db = openDb();
+  if (!db) return "";
+  try {
+    const row = db
+      .prepare("select owner_project_path, directory from session where id = ?")
+      .get(id);
+    if (!row) return "";
+    const projectPath =
+      typeof row.owner_project_path === "string" && row.owner_project_path.trim()
+        ? row.owner_project_path.trim()
+        : typeof row.directory === "string"
+          ? row.directory.trim()
+          : "";
+    return projectPath;
+  } catch {
+    return "";
+  }
+}
+
 function rowTitle(row) {
   const value = row?.title;
   return typeof value === "string" ? value.trim() : "";

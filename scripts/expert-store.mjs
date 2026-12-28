@@ -53,6 +53,62 @@ export function safeSessionId(sessionId) {
   return cleaned || "unknown-session";
 }
 
+// ---------- project path helpers ----------
+
+function comparisonKey(rawPath) {
+  let s = String(rawPath || "").replace(/\\/g, "/");
+  while (s.length > 1 && s.endsWith("/")) s = s.slice(0, -1);
+  // macOS/Windows paths are commonly case-insensitive; keep matching forgiving there.
+  if (process.platform === "darwin" || process.platform === "win32") s = s.toLowerCase();
+  return s;
+}
+
+export function normalizeProjectPath(raw) {
+  const input = expandHome(String(raw || "").trim());
+  if (!input) return "";
+  return path.resolve(input);
+}
+
+function pathVariants(raw) {
+  const resolved = normalizeProjectPath(raw);
+  if (!resolved) return [];
+  const out = new Set([comparisonKey(resolved)]);
+  try {
+    out.add(comparisonKey(fs.realpathSync.native(resolved)));
+  } catch {
+    /* path may not exist yet */
+  }
+  return [...out].filter(Boolean);
+}
+
+function normalizeProjectPathList(value) {
+  const items = Array.isArray(value) ? value : typeof value === "string" && value.trim() ? [value] : [];
+  const out = [];
+  const seen = new Set();
+  for (const item of items) {
+    const normalized = normalizeProjectPath(item);
+    if (!normalized) continue;
+    const key = comparisonKey(normalized);
+    if (seen.has(key)) continue;
+    seen.add(key);
+    out.push(normalized);
+  }
+  return out;
+}
+
+export function pathIsInside(childPath, parentPath) {
+  const childVariants = pathVariants(childPath);
+  const parentVariants = pathVariants(parentPath);
+  for (const child of childVariants) {
+    for (const parent of parentVariants) {
+      if (!parent) continue;
+      if (child === parent) return true;
+      if (child.startsWith(parent.endsWith("/") ? parent : `${parent}/`)) return true;
+    }
+  }
+  return false;
+}
+
 // ---------- paths ----------
 
 export function defaultDataDir(env = process.env) {
@@ -95,6 +151,8 @@ export function normalizeExpert(raw, builtin = false) {
     skills: toArray(raw.skills),
     mcpServers: toArray(raw.mcpServers),
     mcpTools: toArray(raw.mcpTools),
+    // 绑定的项目文件夹：该目录（含子目录）下新开的会话默认使用此专家
+    projectPaths: normalizeProjectPathList(raw.projectPaths),
     allowAllSkills: raw.allowAllSkills === true,
     allowAllMcp: raw.allowAllMcp === true,
     // 默认只限制用户自定义添加的 Skill/MCP；系统内置与插件自带的默认放行
@@ -165,6 +223,9 @@ export function saveUserExpert(dataRoot, raw) {
   if (typeof input.name !== "string" || !input.name.trim()) {
     throw new Error("专家名称不能为空");
   }
+  if (input.projectPaths !== undefined) {
+    input.projectPaths = normalizeProjectPathList(input.projectPaths);
+  }
   let id = typeof input.id === "string" ? input.id.trim() : "";
   if (!id) id = slugify(input.name) || `expert-${Date.now().toString(36)}`;
   if (!EXPERT_ID_RE.test(id)) {
@@ -213,7 +274,13 @@ export function setExpertSessions(pluginRoot, dataRoot, expertId, sessionIds) {
     if (nextIds.includes(sid)) continue;
     const state = readSessionState(dataRoot, sid);
     if (state && String(state.expertId || "").toLowerCase() === expert.id.toLowerCase()) {
-      clearSessionExpert(dataRoot, sid);
+      // 取消绑定只移除显式专家状态，让项目默认规则可以重新生效
+      const file = sessionFile(dataRoot, sid);
+      try {
+        fs.rmSync(file, { force: true });
+      } catch {
+        clearSessionExpert(dataRoot, sid);
+      }
     }
   }
   for (const sid of nextIds) setSessionExpert(pluginRoot, dataRoot, sid, expert.id);
@@ -306,6 +373,18 @@ export function readSessionState(dataRoot, sessionId) {
   return readJson(sessionFile(dataRoot, sessionId), {}) || {};
 }
 
+// 给会话写入显式专家覆盖（即使未设置普通 expertId 也会保留，用于表达“已关闭/显式指定”）。
+function writeSessionState(dataRoot, sessionId, state) {
+  const previous = readSessionState(dataRoot, sessionId);
+  const next = {
+    ...previous,
+    sessionId: safeSessionId(sessionId),
+    ...state,
+  };
+  writeJsonAtomic(sessionFile(dataRoot, sessionId), next);
+  return next;
+}
+
 export function setSessionExpert(pluginRoot, dataRoot, sessionId, expertIdOrName) {
   const expert = findExpert(pluginRoot, dataRoot, expertIdOrName);
   if (!expert) throw new Error(`未找到专家：${expertIdOrName}`);
@@ -314,27 +393,91 @@ export function setSessionExpert(pluginRoot, dataRoot, sessionId, expertIdOrName
     expertId: expert.id,
     expertName: expert.name,
     activatedAt: new Date().toISOString(),
+    // 用户/绑定显式设置后，不再被项目级默认规则静默改写
+    explicit: true,
   };
-  writeJsonAtomic(sessionFile(dataRoot, sessionId), state);
+  writeSessionState(dataRoot, sessionId, state);
   return expert;
 }
 
 export function clearSessionExpert(dataRoot, sessionId) {
+  // 保留 sessionId 与 expertId: null，并标记 explicit，避免项目默认专家再次自动生效
   const state = {
     sessionId: safeSessionId(sessionId),
     expertId: null,
     expertName: null,
     clearedAt: new Date().toISOString(),
+    explicit: true,
   };
-  writeJsonAtomic(sessionFile(dataRoot, sessionId), state);
+  writeSessionState(dataRoot, sessionId, state);
   return state;
 }
 
-export function getSessionExpert(pluginRoot, dataRoot, sessionId) {
+function matchExpertForProject(pluginRoot, dataRoot, projectPath) {
+  if (!projectPath) return null;
+  const all = listExperts(pluginRoot, dataRoot);
+  let best = null;
+  let bestLength = -1;
+  let bestUpdatedAt = "";
+  for (const expert of all) {
+    const paths = Array.isArray(expert.projectPaths) ? expert.projectPaths : [];
+    for (const boundPath of paths) {
+      if (!pathIsInside(projectPath, boundPath)) continue;
+      const length = normalizeProjectPath(boundPath).length;
+      const updatedAt = String(expert.updatedAt || "");
+      // 路径更具体的优先；同一路径多个专家时，最近更新的生效
+      if (length > bestLength || (length === bestLength && updatedAt > bestUpdatedAt)) {
+        best = expert;
+        bestLength = length;
+        bestUpdatedAt = updatedAt;
+      }
+    }
+  }
+  return best;
+}
+
+/**
+ * Resolve the expert in effect for a session.
+ * - explicit session state always wins (explicit = true, even when expertId is null)
+ * - legacy session state without explicit flag and with an expertId keeps working
+ * - otherwise a project folder binding supplies the default expert for new sessions
+ * You can pass projectPath/cwd to avoid a second sqlite lookup when already known.
+ */
+export function getSessionExpert(pluginRoot, dataRoot, sessionId, options = {}) {
   if (!sessionId) return null;
   const state = readSessionState(dataRoot, sessionId);
-  if (!state || !state.expertId) return null;
-  return findExpertExact(pluginRoot, dataRoot, state.expertId);
+  // 已有会话状态文件（含旧版本写入的）都视为显式决定：有专家则用该专家，已清空则保持关闭
+  const hasLegacyDecision = !!state && Object.prototype.hasOwnProperty.call(state, "expertId");
+  if ((state && state.explicit === true) || hasLegacyDecision) {
+    if (!state.expertId) return null;
+    return findExpertExact(pluginRoot, dataRoot, state.expertId);
+  }
+  // 未显式设置过：按会话所属项目（cwd / 会话记录里的目录）匹配项目绑定
+  let projectPath = options.projectPath || options.cwd || "";
+  if (!projectPath && typeof options.resolveProjectPath === "function") {
+    try {
+      projectPath = options.resolveProjectPath(sessionId) || "";
+    } catch {
+      projectPath = "";
+    }
+  }
+  if (!projectPath && options.projectPathLookup) {
+    try {
+      projectPath = options.projectPathLookup(sessionId) || "";
+    } catch {
+      projectPath = "";
+    }
+  }
+  return matchExpertForProject(pluginRoot, dataRoot, projectPath);
+}
+
+export function isSessionExplicit(dataRoot, sessionId) {
+  if (!sessionId) return false;
+  const state = readSessionState(dataRoot, sessionId);
+  if (!state || typeof state !== "object") return false;
+  return (
+    state.explicit === true || Object.prototype.hasOwnProperty.call(state, "expertId")
+  );
 }
 
 export function getSessionState(dataRoot, sessionId) {

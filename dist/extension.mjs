@@ -22,8 +22,15 @@ import {
   defaultDataDir,
   listSessionAssignments,
   setExpertSessions,
+  isSessionExplicit,
 } from "../scripts/expert-store.mjs";
-import { readSessionTitles, listRecentSessions, projectNameFromPath } from "../scripts/expert-sessions.mjs";
+import {
+  readSessionTitles,
+  listRecentSessions,
+  projectNameFromPath,
+  listProjects,
+  sessionProjectPath,
+} from "../scripts/expert-sessions.mjs";
 import { listCustomSkillNames, listCustomMcpServerNames } from "../scripts/expert-sources.mjs";
 
 const SLOT_ID = "expert-status";
@@ -38,13 +45,22 @@ export function activate(ctx) {
 
   // ---------- composer.status chip ----------
 
-  function chipTextFor(sessionId) {
+  function activeExpertFor(sessionId, projectPath) {
+    return getSessionExpert(pluginRoot, dataRoot, sessionId, {
+      projectPath: projectPath || "",
+      projectPathLookup: sessionProjectPath,
+    });
+  }
+
+  function chipTextFor(sessionId, projectPath) {
     if (!sessionId) return { text: "专家：未选择", tooltip: "当前会话未选择专家（点击选择）" };
-    const expert = getSessionExpert(pluginRoot, dataRoot, sessionId);
+    const expert = activeExpertFor(sessionId, projectPath);
     if (expert) {
+      const fromProject =
+        !isSessionExplicit(dataRoot, sessionId) ? "（项目默认）" : "";
       return {
         text: truncate(`专家：${expert.name}`, 40),
-        tooltip: truncate(`当前会话专家：${expert.name}（点击切换）`, 200),
+        tooltip: truncate(`当前会话专家：${expert.name}${fromProject}（点击切换）`, 200),
       };
     }
     return { text: "专家：未选择", tooltip: "当前会话未选择专家（点击选择）" };
@@ -56,7 +72,11 @@ export function activate(ctx) {
   }
 
   async function refreshChip(sessionId, workspace) {
-    const patch = chipTextFor(sessionId);
+    const workspacePath =
+      typeof workspace === "string"
+        ? workspace
+        : workspace?.workspacePath || workspace?.projectPath || "";
+    const patch = chipTextFor(sessionId, workspacePath);
     const scope = sessionId
       ? { sessionId }
       : workspace
@@ -195,7 +215,12 @@ export function activate(ctx) {
       titleById[s.sessionId] = s.title || "";
       projectById[s.sessionId] = s.projectName || "";
     }
-    const cwd = sessionList.find((s) => s.sessionId === sessionId)?.workspacePath || "";
+    const selectedSession = sessionList.find((s) => s.sessionId === sessionId);
+    const cwd =
+      selectedSession?.workspacePath ||
+      selectedSession?.projectPath ||
+      sessionProjectPath(sessionId) ||
+      "";
     for (const expert of experts) {
       const ids = bindings[expert.id] || [];
       expert.boundSessionIds = ids;
@@ -205,11 +230,23 @@ export function activate(ctx) {
         projectName: projectById[id] || "",
       }));
     }
-    const activeExpert = sessionId ? getSessionExpert(pluginRoot, dataRoot, sessionId) : null;
+    // 当前会话生效专家：显式指定优先，否则按会话所属项目匹配项目默认专家
+    const activeExpert = sessionId ? activeExpertFor(sessionId, cwd) : null;
+    const activeExplicit = sessionId ? isSessionExplicit(dataRoot, sessionId) : false;
+    const projectDefaultExpertId = cwd
+      ? (() => {
+          const matched = getSessionExpert(pluginRoot, dataRoot, "__project_probe__", {
+            projectPath: cwd,
+          });
+          return matched ? matched.id : null;
+        })()
+      : null;
     const settings = getSettings(dataRoot);
     return {
       experts,
       activeExpert,
+      activeExplicit,
+      projectDefaultExpertId,
       activeSessionId: sessionId || null,
       skillRoots: settings.skillRoots,
       librarySkills: listLibrarySkills(dataRoot),
@@ -217,6 +254,7 @@ export function activate(ctx) {
       customSkills: listCustomSkillNames(dataRoot, cwd),
       customMcpServers: listCustomMcpServerNames(cwd),
       sessionBindings: bindings,
+      projects: listProjects(),
     };
   }
 
@@ -295,6 +333,11 @@ export function activate(ctx) {
                 allowAllSkills: { type: "boolean" },
                 allowAllMcp: { type: "boolean" },
                 restrictCustomOnly: { type: "boolean" },
+                projectPaths: {
+                  type: "array",
+                  items: { type: "string" },
+                  description: "绑定为默认专家的项目文件夹路径列表（该目录及其子目录内新会话默认使用此专家）",
+                },
                 boundSessionIds: {
                   type: "array",
                   items: { type: "string" },
@@ -315,6 +358,35 @@ export function activate(ctx) {
           // 如果该专家正在某些会话生效，名称变化需要刷新 chip
           await refreshAllVisible();
           return { ok: true, expert };
+        },
+      },
+      "list-projects": {
+        description: "列出 ZCode 已知项目及其根目录（用于把专家绑定到项目文件夹）",
+        inputSchema: { type: "object", properties: {} },
+        run: async () => ({ projects: listProjects() }),
+      },
+      "bind-expert-projects": {
+        description: "设置某个专家绑定的项目文件夹列表（该目录下新开的会话默认启用此专家）",
+        inputSchema: {
+          type: "object",
+          properties: {
+            expertId: { type: "string" },
+            projectPaths: { type: "array", items: { type: "string" } },
+          },
+          required: ["expertId", "projectPaths"],
+        },
+        run: async (args) => {
+          const expertId = args?.expertId;
+          if (!expertId) throw new Error("缺少 expertId");
+          const expert = findExpertExact(pluginRoot, dataRoot, expertId);
+          if (!expert) throw new Error(`未找到专家：${expertId}`);
+          const saved = saveUserExpert(dataRoot, {
+            ...expert,
+            id: expert.id,
+            projectPaths: args?.projectPaths || [],
+          });
+          await refreshAllVisible();
+          return { ok: true, expert: saved };
         },
       },
       "bind-expert-sessions": {
