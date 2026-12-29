@@ -5,6 +5,8 @@ import path from "node:path";
 import os from "node:os";
 import { fileURLToPath } from "node:url";
 
+import { normalizeTasks } from "./expert-features.mjs";
+
 const EXPERT_ID_RE = /^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/;
 const SESSION_FILE_RE = /^[A-Za-z0-9._-]{1,140}$/;
 
@@ -20,12 +22,25 @@ function readJson(file, fallback) {
   }
 }
 
-function writeJsonAtomic(file, value) {
+export function writeJsonAtomic(file, value) {
   const dir = path.dirname(file);
   fs.mkdirSync(dir, { recursive: true });
   const tmp = `${file}.${process.pid}.${Date.now()}.tmp`;
-  fs.writeFileSync(tmp, JSON.stringify(value, null, 2) + "\n", "utf8");
-  fs.renameSync(tmp, file);
+  try {
+    fs.writeFileSync(tmp, JSON.stringify(value, null, 2) + "\n", { mode: 0o600 });
+    fs.renameSync(tmp, file);
+  } finally {
+    fs.rmSync(tmp, { force: true });
+  }
+}
+
+// 面板、斜杠命令和恢复跟随共用此备份；保留首次改写前的旧版文件。
+function backupLegacy(dataRoot, file) {
+  if (!fs.existsSync(file)) return;
+  const original = JSON.parse(fs.readFileSync(file, "utf8"));
+  if (Object.hasOwn(original, "tasks") || original.schemaVersion === 2) return;
+  const to = path.join(dataRoot, "before-upgrade", path.relative(dataRoot, file));
+  if (!fs.existsSync(to)) writeJsonAtomic(to, original);
 }
 
 function toArray(value) {
@@ -151,6 +166,7 @@ export function normalizeExpert(raw, builtin = false) {
     skills: toArray(raw.skills),
     mcpServers: toArray(raw.mcpServers),
     mcpTools: toArray(raw.mcpTools),
+    tasks: Array.isArray(raw.tasks) ? raw.tasks : [],
     // 绑定的项目文件夹：该目录（含子目录）下新开的会话默认使用此专家
     projectPaths: normalizeProjectPathList(raw.projectPaths),
     allowAllSkills: raw.allowAllSkills === true,
@@ -185,6 +201,8 @@ export function listExperts(pluginRoot, dataRoot) {
     for (const file of files) {
       const data = readJson(path.join(dir, file), null);
       if (!data || typeof data !== "object" || Array.isArray(data)) continue;
+      // 老版专家可能没有修订时间，不能每次读取都生成新的修订号。
+      if (!data.updatedAt) data.updatedAt = data.createdAt || new Date(0).toISOString();
       const expert = normalizeExpert(data, kind === "builtin");
       if (kind === "user") expert.builtin = false;
       if (kind === "builtin" && hiddenBuiltin.has(expert.id.toLowerCase())) continue;
@@ -233,14 +251,16 @@ export function saveUserExpert(dataRoot, raw) {
   }
   const file = path.join(dataRoot, "experts", `${id}.json`);
   const existing = readJson(file, null);
-  const now = new Date().toISOString();
+  const now = new Date(Math.max(Date.now(), (Date.parse(existing?.updatedAt) || 0) + 1)).toISOString();
   const expert = normalizeExpert({
     ...input,
+    tasks: normalizeTasks(input.tasks ?? existing?.tasks ?? []),
     id,
     builtin: false,
     createdAt: existing?.createdAt || now,
     updatedAt: now,
   });
+  backupLegacy(dataRoot, file);
   writeJsonAtomic(file, expert);
   return expert;
 }
@@ -257,7 +277,7 @@ export function clearExpertSessionAssignments(dataRoot, expertId) {
   return cleared;
 }
 
-// 绑定会话：选中的会话会切换到该专家；取消选中的会话若仍指向该专家则关闭。
+// 绑定会话：选中的会话会切换到该专家；取消选中的会话若仍指向该专家则恢复跟随项目。
 export function setExpertSessions(pluginRoot, dataRoot, expertId, sessionIds) {
   const expert = findExpertExact(pluginRoot, dataRoot, expertId) || findExpert(pluginRoot, dataRoot, expertId);
   if (!expert) throw new Error(`未找到专家：${expertId}`);
@@ -275,15 +295,12 @@ export function setExpertSessions(pluginRoot, dataRoot, expertId, sessionIds) {
     const state = readSessionState(dataRoot, sid);
     if (state && String(state.expertId || "").toLowerCase() === expert.id.toLowerCase()) {
       // 取消绑定只移除显式专家状态，让项目默认规则可以重新生效
-      const file = sessionFile(dataRoot, sid);
-      try {
-        fs.rmSync(file, { force: true });
-      } catch {
-        clearSessionExpert(dataRoot, sid);
-      }
+      followProject(dataRoot, sid);
     }
   }
-  for (const sid of nextIds) setSessionExpert(pluginRoot, dataRoot, sid, expert.id);
+  for (const sid of nextIds) {
+    if (!currentIds.includes(sid)) setSessionExpert(pluginRoot, dataRoot, sid, expert.id);
+  }
   return nextIds;
 }
 
@@ -380,13 +397,16 @@ function writeSessionState(dataRoot, sessionId, state) {
     ...previous,
     sessionId: safeSessionId(sessionId),
     ...state,
+    schemaVersion: 2,
   };
-  writeJsonAtomic(sessionFile(dataRoot, sessionId), next);
+  const file = sessionFile(dataRoot, sessionId);
+  backupLegacy(dataRoot, file);
+  writeJsonAtomic(file, next);
   return next;
 }
 
 export function setSessionExpert(pluginRoot, dataRoot, sessionId, expertIdOrName) {
-  const expert = findExpert(pluginRoot, dataRoot, expertIdOrName);
+  const expert = findExpertExact(pluginRoot, dataRoot, expertIdOrName);
   if (!expert) throw new Error(`未找到专家：${expertIdOrName}`);
   const state = {
     sessionId: safeSessionId(sessionId),
@@ -436,39 +456,31 @@ function matchExpertForProject(pluginRoot, dataRoot, projectPath) {
   return best;
 }
 
-/**
- * Resolve the expert in effect for a session.
- * - explicit session state always wins (explicit = true, even when expertId is null)
- * - legacy session state without explicit flag and with an expertId keeps working
- * - otherwise a project folder binding supplies the default expert for new sessions
- * You can pass projectPath/cwd to avoid a second sqlite lookup when already known.
- */
-export function getSessionExpert(pluginRoot, dataRoot, sessionId, options = {}) {
-  if (!sessionId) return null;
-  const state = readSessionState(dataRoot, sessionId);
-  // 已有会话状态文件（含旧版本写入的）都视为显式决定：有专家则用该专家，已清空则保持关闭
-  const hasLegacyDecision = !!state && Object.prototype.hasOwnProperty.call(state, "expertId");
-  if ((state && state.explicit === true) || hasLegacyDecision) {
-    if (!state.expertId) return null;
-    return findExpertExact(pluginRoot, dataRoot, state.expertId);
-  }
-  // 未显式设置过：按会话所属项目（cwd / 会话记录里的目录）匹配项目绑定
+// 跟随项目与明确关闭不同：不留下显式会话覆盖。
+export function followProject(dataRoot, sessionId) {
+  if (!sessionId) throw new Error("请先选择会话");
+  const file = sessionFile(dataRoot, sessionId);
+  backupLegacy(dataRoot, file);
+  fs.rmSync(file, { force: true });
+}
+
+export function resolveExpert(pluginRoot, dataRoot, sessionId, options = {}) {
+  const state = sessionId ? readSessionState(dataRoot, sessionId) : {};
+  const explicit = state.explicit === true || Object.hasOwn(state, "expertId");
+  const mode = explicit ? (state.expertId ? "manual" : "off") : "auto";
   let projectPath = options.projectPath || options.cwd || "";
-  if (!projectPath && typeof options.resolveProjectPath === "function") {
-    try {
-      projectPath = options.resolveProjectPath(sessionId) || "";
-    } catch {
-      projectPath = "";
-    }
+  for (const lookup of [options.resolveProjectPath, options.projectPathLookup]) {
+    if (projectPath || !sessionId || !lookup) continue;
+    try { projectPath = lookup(sessionId) || ""; } catch { /* 项目元数据不可用 */ }
   }
-  if (!projectPath && options.projectPathLookup) {
-    try {
-      projectPath = options.projectPathLookup(sessionId) || "";
-    } catch {
-      projectPath = "";
-    }
-  }
-  return matchExpertForProject(pluginRoot, dataRoot, projectPath);
+  const projectDefault = matchExpertForProject(pluginRoot, dataRoot, projectPath);
+  const expert = mode === "auto" ? projectDefault : mode === "off" ? null :
+    listExperts(pluginRoot, dataRoot).find((item) => item.id === state.expertId) || null;
+  return { expert: sessionId ? expert : null, mode, projectPath, projectDefaultExpertId: projectDefault?.id || null };
+}
+
+export function getSessionExpert(pluginRoot, dataRoot, sessionId, options = {}) {
+  return resolveExpert(pluginRoot, dataRoot, sessionId, options).expert;
 }
 
 export function isSessionExplicit(dataRoot, sessionId) {
@@ -507,7 +519,7 @@ export function listSessionStates(dataRoot) {
 }
 
 export function listSessionAssignments(dataRoot) {
-  const map = {};
+  const map = Object.create(null);
   for (const state of listSessionStates(dataRoot)) {
     if (!state.expertId) continue;
     const key = state.expertId;

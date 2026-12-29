@@ -117,11 +117,31 @@ function configSkillRoots(file) {
   return roots.map(String).filter(Boolean);
 }
 
-function configMcpServerNames(file) {
+function workspaceConfigs(dir) {
+  return [path.join(dir, ".zcode", "config.json"), path.join(dir, "zcode.json")];
+}
+
+function configMcpServerNames(file, legacy = false) {
   const data = readJson(file);
-  if (!data) return [];
-  const servers = asRecord(data.mcp?.servers) || asRecord(data.mcpServers);
-  return servers ? Object.keys(servers) : [];
+  const servers = asRecord(legacy ? data?.mcpServers : data?.mcp?.servers);
+  return Object.keys(servers || {}).map((name) => name.trim()).filter(Boolean);
+}
+
+// .agents is a fallback for the entire scope, not an additional set of servers.
+// Keep only names and source labels; never return endpoints or credentials.
+export function listCustomMcpSources(cwd) {
+  const home = os.homedir();
+  const dirs = workspaceDirs(cwd);
+  const names = new Map();
+  function addScope(source, primary, fallbackDirs) {
+    const configured = primary.flatMap((file) => configMcpServerNames(file));
+    const effective = configured.length ? configured : fallbackDirs.flatMap((dir) =>
+      configMcpServerNames(path.join(dir, ".agents", "mcp.json"), true));
+    for (const name of effective) names.set(name, source);
+  }
+  addScope("workspace", dirs.flatMap(workspaceConfigs), dirs);
+  addScope("user", [path.join(home, ".zcode", "cli", "config.json")], [home]);
+  return Array.from(names, ([name, source]) => ({ name, source }));
 }
 
 export function sanitizeMcpNamePart(value) {
@@ -148,8 +168,8 @@ export function collectCustomSkillNames(dataRoot, cwd) {
   roots.add(path.join(home, ".agents", "skills"));
 
   for (const dir of workspaceDirs(cwd)) {
-    for (const root of configSkillRoots(path.join(dir, ".zcode", "config.json"))) {
-      roots.add(root);
+    for (const file of workspaceConfigs(dir)) {
+      for (const root of configSkillRoots(file)) roots.add(root);
     }
     roots.add(path.join(dir, ".zcode", "skills"));
     roots.add(path.join(dir, ".agents", "skills"));
@@ -163,33 +183,10 @@ export function collectCustomSkillNames(dataRoot, cwd) {
 
 export function collectCustomMcpServers(cwd) {
   const byKey = new Map();
-  const add = (raw) => {
-    const name = String(raw || "").trim();
-    if (!name) return;
+  for (const { name } of listCustomMcpSources(cwd)) {
     const key = sanitizeMcpNamePart(name).toLowerCase();
     if (!byKey.has(key)) byKey.set(key, []);
-    if (!byKey.get(key).includes(name)) byKey.get(key).push(name);
-  };
-
-  const home = os.homedir();
-  for (const name of configMcpServerNames(path.join(home, ".zcode", "cli", "config.json"))) {
-    add(name);
-  }
-  // Legacy user-level project-style config fallback used by ZCode.
-  for (const name of configMcpServerNames(path.join(home, ".agents", "mcp.json"))) {
-    add(name);
-  }
-  // User-level ~/.zcode/config.json may also define mcp.servers.
-  for (const name of configMcpServerNames(path.join(home, ".zcode", "config.json"))) {
-    add(name);
-  }
-  for (const dir of workspaceDirs(cwd)) {
-    for (const name of configMcpServerNames(path.join(dir, ".zcode", "config.json"))) {
-      add(name);
-    }
-    for (const name of configMcpServerNames(path.join(dir, ".agents", "mcp.json"))) {
-      add(name);
-    }
+    byKey.get(key).push(name);
   }
   return byKey;
 }
@@ -197,14 +194,11 @@ export function collectCustomMcpServers(cwd) {
 export function matchCustomMcpTool(toolName, customServers) {
   const full = String(toolName || "").toLowerCase();
   if (!full.startsWith("mcp__") || !customServers || customServers.size === 0) return null;
-  // Try longer sanitized server tokens first; names like "致用" sanitize to "_".
-  const keys = [...customServers.keys()].sort((a, b) => b.length - a.length);
-  for (const key of keys) {
-    if (full.startsWith(`mcp__${key}__`)) {
-      return { key, rawNames: customServers.get(key) };
-    }
-  }
-  return null;
+  // A trailing '_' in a server token can overlap the '__' separator. Keep
+  // every matching identity so the policy can reject an ambiguous mapping.
+  const keys = [...customServers.keys()].filter((key) => full.startsWith(`mcp__${key}__`));
+  if (!keys.length) return null;
+  return { key: keys[0], rawNames: keys.flatMap((key) => customServers.get(key)) };
 }
 
 export function isCustomSkillName(skill, customSkillNames) {

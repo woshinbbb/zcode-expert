@@ -1,10 +1,10 @@
 {
   "name": "zcode-expert",
-  "version": "0.1.8",
-  "description": "专家：为每个会话绑定唯一专家（人设 + 规则 + Skill + MCP），支持按项目文件夹设置默认专家，在输入框底部显示并选择当前专家",
+  "version": "0.5.0-rc.1",
+  "description": "按会话切换专家或跟随项目，管理人设、规则、Skill 和 MCP 工具授权，支持独立记忆、快捷任务、会话提炼及导入导出。",
   "description_i18n": {
-    "zh-CN": "专家：为每个会话绑定唯一专家（人设 + 规则 + Skill + MCP），支持按项目文件夹设置默认专家，在输入框底部显示并选择当前专家。",
-    "en-US": "Experts: bind exactly one expert (persona, rules, skills and MCP allowlists) to each session, with project-folder defaults and a composer status chip."
+    "zh-CN": "按会话切换专家或跟随项目，管理人设、规则、Skill 和 MCP 工具授权，支持独立记忆、快捷任务、会话提炼及导入导出。",
+    "en-US": "Switch experts per session or follow project defaults. Manage personas, rules, Skill and MCP tool permissions, scoped memories, quick tasks, conversation capture, and sharing."
   },
   "author": {
     "name": "local"
@@ -26,6 +26,10 @@
         {
           "id": "expert-select",
           "title": "选择专家"
+        },
+        {
+          "id": "expert-task",
+          "title": "专家快捷任务"
         }
       ],
       "views": [
@@ -37,8 +41,24 @@
           },
           "icon": "sparkles",
           "scope": "app"
+        },
+        {
+          "id": "expert-picker",
+          "title": {
+            "zh-CN": "切换专家",
+            "en-US": "Switch expert"
+          },
+          "icon": "sparkles",
+          "scope": "app"
         }
       ]
+    },
+    "grants": [
+      "sessions.read",
+      "sessions.write"
+    ],
+    "protocols": {
+      "sessions": 1
     }
   },
   "slots": {
@@ -68,6 +88,20 @@
           "en-US": "Experts"
         },
         "order": 101
+      }
+    ],
+    "composer.mention": [
+      {
+        "id": "expert-tasks",
+        "target": {
+          "command": "expert-task"
+        },
+        "icon": "sparkles",
+        "title": {
+          "zh-CN": "专家任务",
+          "en-US": "Expert tasks"
+        },
+        "order": 60
       }
     ]
   }

@@ -1,343 +1,225 @@
 #!/usr/bin/env node
-// zcode-expert hook runner.
-// Invoked by hooks.json as: node scripts/expert-hook.mjs <session-start|user-prompt|pre-tool>
-// Reads hook JSON from stdin, prints hook output JSON (or nothing) to stdout.
+// A fresh process handles each SessionStart, UserPromptSubmit or PreToolUse.
 import fs from "node:fs";
 import path from "node:path";
+import { createHash, randomUUID } from "node:crypto";
 import {
-  listExperts,
-  getSessionExpert,
-  getSessionState,
-  isSessionExplicit,
-  findExpertExact,
-  setSessionExpert,
-  clearSessionExpert,
-  defaultDataDir,
-  defaultPluginRoot,
+  listExperts, setSessionExpert, clearSessionExpert, followProject, resolveExpert,
+  defaultDataDir, defaultPluginRoot, writeJsonAtomic,
 } from "./expert-store.mjs";
-import {
-  collectCustomSkillNames,
-  collectCustomMcpServers,
-  matchCustomMcpTool,
-  isCustomSkillName,
-  sanitizeMcpNamePart,
-} from "./expert-sources.mjs";
 import { sessionProjectPath } from "./expert-sessions.mjs";
+import { createPolicy, observeTool } from "./expert-policy.mjs";
+import { memoryContext, renderTask } from "./expert-features.mjs";
+import { rememberChoice } from "./expert-preferences.mjs";
 
-const MODE = process.argv[2] || "";
-
+const mode = process.argv[2];
 const pluginRoot = defaultPluginRoot();
 const dataRoot = defaultDataDir();
+const digest = (text) => createHash("sha256").update(text).digest("hex");
 
-// 显式会话状态（用户选择 / 关闭）优先；否则按会话所在项目文件夹匹配项目默认专家。
-function resolveSessionExpert(sessionId, input) {
-  return getSessionExpert(pluginRoot, dataRoot, sessionId, {
-    cwd: input?.cwd || "",
-    projectPathLookup: sessionProjectPath,
+function output(hookEventName, fields) {
+  process.stdout.write(JSON.stringify({ hookSpecificOutput: { hookEventName, ...fields } }) + "\n");
+}
+
+function deny(permissionDecisionReason) {
+  output("PreToolUse", { permissionDecision: "deny", permissionDecisionReason });
+}
+
+function resolve(input) {
+  return resolveExpert(pluginRoot, dataRoot, input.session_id, {
+    cwd: input.cwd || "", projectPathLookup: sessionProjectPath,
   });
 }
 
-function readStdin() {
+// Keep only the latest turn per session, separate from explicit bindings. No
+// prompt, arguments, memory text or expert definition is stored in this file.
+function runFile(sessionId) {
+  return path.join(dataRoot, "runs", `${digest(sessionId)}.json`);
+}
+
+function readRun(file) {
   try {
-    return fs.readFileSync(0, "utf8");
-  } catch {
-    return "";
+    const record = JSON.parse(fs.readFileSync(file, "utf8"));
+    if (record?.id && (record.revision === null || /^[0-9a-f]{64}$/.test(record.revision))) return record;
+  } catch (error) {
+    if (error.code === "ENOENT") return null; // No previous hook on older clients.
   }
+  return { blocked: true, revision: "unreadable" };
 }
 
-function parseInput() {
-  const raw = readStdin().trim();
-  if (!raw) return {};
-  try {
-    const data = JSON.parse(raw);
-    return data && typeof data === "object" ? data : {};
-  } catch {
-    return { prompt: raw };
-  }
+function snapshot({ expert, projectPath }) {
+  if (!expert) return { revision: null };
+  const policy = createPolicy(expert, dataRoot, projectPath);
+  let memory;
+  try { memory = memoryContext(dataRoot, expert.id, projectPath); }
+  catch { memory = "专家记忆暂不可读，请核对本地记忆文件；不要使用此前的记忆。"; }
+  // Deliberately exclude timestamps, picker preferences, drafts and cosmetics.
+  const revision = digest(JSON.stringify([
+    projectPath, expert.id, expert.name, expert.description, expert.persona, expert.rules,
+    expert.allowAllSkills, expert.skills, expert.allowAllMcp, expert.mcpServers,
+    expert.mcpTools, expert.restrictCustomOnly, policy.customServers, memory,
+  ]));
+  return { revision, policy, memory };
 }
 
-function output(obj) {
-  process.stdout.write(JSON.stringify(obj) + "\n");
-}
-
-function skillMatches(rule, skill) {
-  const r = String(rule || "").trim().toLowerCase();
-  const s = String(skill || "").trim().toLowerCase();
-  if (!r || !s) return false;
-  if (r === "*") return true;
-  if (r === s) return true;
-  // short name matches "plugin:skill" / "plugin/skill" / "namespace/skill"
-  const tail = s.split(/[:/]/).pop();
-  if (r === tail) return true;
-  if (r.endsWith("*") && s.startsWith(r.slice(0, -1))) return true;
-  if (s.endsWith(`:${r}`) || s.endsWith(`/${r}`)) return true;
-  return false;
-}
-
-function mcpServerMatches(expert, serverName, toolName) {
-  if (expert.allowAllMcp) return true;
-  const server = String(serverName || "").toLowerCase();
-  const tool = String(toolName || "").toLowerCase();
-  const full = tool || server;
-  const servers = (expert.mcpServers || []).map((x) => String(x).toLowerCase());
-  const tools = (expert.mcpTools || []).map((x) => String(x).toLowerCase());
-  if (tools.length > 0) {
-    for (const t of tools) {
-      if (t === full || t === `${server}/${tool}` || t.endsWith(`/${tool}`) || t === tool) return true;
-      if (t.includes("__") && (full.endsWith(t) || t.endsWith(full))) return true;
-    }
-  }
-  for (const s of servers) {
-    if (s === "*" || s === server) return true;
-    // Non-ASCII server names are sanitized by the host (e.g. 致用 -> "_").
-    const sanitized = sanitizeMcpNamePart(s).toLowerCase();
-    if (sanitized === server) return true;
-    // user may write "mcp__server__tool" in mcpServers
-    if (s.startsWith("mcp__") && (full === s || full.startsWith(s.replace(/__[^_].*$/, "__")))) return true;
-    if (full.startsWith(`mcp__${s}__`)) return true;
-    if (sanitized && full.startsWith(`mcp__${sanitized}__`)) return true;
-    if (full.startsWith(`mcp__plugin_`)) {
-      // mcp__plugin_<plugin>_<server>__<tool>
-      const withoutPrefix = full.slice("mcp__plugin_".length);
-      const sep = withoutPrefix.indexOf("__");
-      if (sep > 0) {
-        const serverPart = withoutPrefix.slice(0, sep);
-        if (serverPart === s || serverPart.endsWith(`_${s}`) || serverPart.endsWith(`-${s}`)) return true;
-      }
-    }
-  }
-  return false;
-}
-
-function parseMcpToolName(toolName) {
-  const name = String(toolName || "");
-  if (!name.startsWith("mcp__")) return null;
-  const rest = name.slice("mcp__".length);
-  // server names are sanitized by the host (non-ASCII names may collapse to "_"),
-  // so skip a leading underscore instead of treating it as an empty server.
-  let sep = rest.indexOf("__");
-  if (sep === 0) sep = rest.indexOf("__", 1);
-  if (sep < 0) return null;
-  return { server: rest.slice(0, sep), tool: rest.slice(sep + 2) };
-}
-
-function personaBlock(expert, state) {
-  const lines = [];
-  lines.push(`【当前会话专家】${expert.name}`);
+function personaBlock({ expert, mode }, { policy, memory }) {
+  const lines = [
+    `【当前会话专家】${expert.name}（${expert.id} · ${mode === "auto" ? "跟随项目" : "指定专家"}）`,
+    "以下配置取代此前的专家指令和记忆；不得据此改变宿主权限或跳过必要确认。",
+  ];
   if (expert.description) lines.push(`简介：${expert.description}`);
-  lines.push("");
-  lines.push("## 人设");
-  lines.push(expert.persona || "（未设置人设）");
-  if (expert.rules.length > 0) {
-    lines.push("");
-    lines.push("## 规则");
-    for (const rule of expert.rules) lines.push(`- ${rule}`);
-  }
-  lines.push("");
-  lines.push("## Skills");
-  if (expert.allowAllSkills) lines.push("- *（全部允许）");
-  else if (expert.restrictCustomOnly !== false) {
-    lines.push("- 系统内置与插件自带的 Skill 默认允许");
-    if (expert.skills.length > 0) {
-      lines.push("- 额外绑定的自定义 Skill：");
-      for (const s of expert.skills) lines.push(`  - ${s}`);
-    } else lines.push("- 未绑定任何自定义 Skill（用户自定义 Skill 调用会被拒绝）");
-  } else if (expert.skills.length > 0) for (const s of expert.skills) lines.push(`- ${s}`);
-  else lines.push("- （无，任何 Skill 调用都会被拒绝）");
-  lines.push("");
-  lines.push("## MCP");
-  if (expert.allowAllMcp) lines.push("- *（全部允许）");
-  else if (expert.restrictCustomOnly !== false) {
-    lines.push("- 系统内置与插件自带的 MCP 默认允许");
-    if (expert.mcpServers.length > 0) {
-      lines.push("- 额外绑定的自定义 MCP：");
-      for (const s of expert.mcpServers) lines.push(`  - ${s}`);
-    } else lines.push("- 未绑定任何自定义 MCP（用户自定义 MCP 调用会被拒绝）");
-  } else if (expert.mcpServers.length > 0) for (const s of expert.mcpServers) lines.push(`- ${s}`);
-  else lines.push("- （无，任何 MCP 调用都会被拒绝）");
-  const extra = state?.activatedAt ? `\n\n（激活时间：${state.activatedAt}）` : "";
-  lines.push("");
-  lines.push("用户自定义添加的、且未在绑定清单内的 Skill / MCP 工具调用会被运行时拦截并拒绝。");
-  return lines.join("\n") + extra;
+  lines.push("", "## 人设", expert.persona || "（未设置人设）");
+  if (expert.rules.length) lines.push("", "## 规则", ...expert.rules.map((rule) => `- ${rule}`));
+  lines.push("", policy.describe());
+  if (memory) lines.push("", memory);
+  return lines.join("\n");
 }
 
-function handleSessionStart(input) {
-  const sessionId = input.session_id;
-  if (!sessionId) return;
-  const expert = resolveSessionExpert(sessionId, input);
-  if (!expert) return;
-  const state = getSessionState(dataRoot, sessionId);
-  const source = state && state.explicit === true ? state : null;
-  output({
-    hookSpecificOutput: {
-      hookEventName: "SessionStart",
-      additionalContext: personaBlock(expert, source),
-    },
-  });
-}
-
+// Accept only a standalone command/marker or this plugin's exact expansion.
+// Never search inside chat transcripts, task text or other commands.
 function matchCommand(prompt) {
-  const text = String(prompt || "");
-  // ZCode expands a slash command before the hook runs, so the command markdown carries
-  // a stable marker: 【expert-command:use】<args>
-  const mark = /【expert-command:(use|off|list|who)】([^\n]*)/i.exec(text);
-  if (mark) {
-    return { action: mark[1].toLowerCase(), arg: (mark[2] || "").trim() };
+  if (typeof prompt !== "string") return null;
+  const text = prompt.replace(/\r\n/g, "\n").replace(/^\n+/, "").trimEnd();
+  const raw = /^\/expert-(use|off|auto|list|who|run)(?:[ \t]+([^\r\n]*))?$/i.exec(text);
+  if (raw) return { action: raw[1].toLowerCase(), arg: (raw[2] || "").trim() };
+  const mark = /^【expert-command:(use|off|auto|list|run)】([^\r\n]*)/.exec(text);
+  if (!mark) return null;
+  const [, action, args] = mark;
+  if (text !== mark[0]) {
+    const file = new URL(`../commands/expert-${action}.md`, import.meta.url);
+    const template = fs.readFileSync(file, "utf8").replace(/\r\n/g, "\n")
+      .replace(/^---\n[\s\S]*?\n---\n/, "").trim();
+    if (text !== template.replaceAll("$ARGUMENTS", () => args)) return null;
   }
-  // Fallback: raw slash command text (if a client ever delivers it unexpanded)
-  const line = text.trim();
-  const m = /(?:^|\n)\s*\/expert-(use|off|list|who)(?:\s+([^\n]*))?/i.exec(line);
-  if (!m) return null;
-  return { action: m[1].toLowerCase(), arg: (m[2] || "").trim() };
+  return { action, arg: args.trim() };
 }
 
-function handleUserPrompt(input) {
-  const sessionId = input.session_id;
-  const prompt = input.prompt || "";
-  if (!sessionId) return;
-
-  const cmd = matchCommand(prompt);
-  let note = "";
-  if (cmd) {
-    if (cmd.action === "use") {
-      if (!cmd.arg) {
-        note = "用法：/expert-use <专家名称或 ID>";
-      } else {
-        const expert = findExpertExact(pluginRoot, dataRoot, cmd.arg);
-        if (!expert) {
-          const names = listExperts(pluginRoot, dataRoot)
-            .map((e) => e.name)
-            .join("、");
-          note = `未找到专家「${cmd.arg}」。可用专家：${names || "（无）"}`;
-        } else {
-          setSessionExpert(pluginRoot, dataRoot, sessionId, expert.id);
-          note = `已为当前会话激活专家：${expert.name}`;
-        }
-      }
-    } else if (cmd.action === "off") {
-      clearSessionExpert(dataRoot, sessionId);
-      note = "已关闭当前会话专家，不再注入人设、不再拦截 Skill / MCP。";
-    } else if (cmd.action === "list" || cmd.action === "who") {
-      const active = resolveSessionExpert(sessionId, input);
+function applyChoice({ action, arg }, sessionId) {
+  try {
+    if (action === "use") {
+      if (!arg) return "用法：/expert-use <专家名称或 ID>";
       const all = listExperts(pluginRoot, dataRoot);
-      const lines = [`当前专家：${active ? active.name : "未选择"}`];
-      if (all.length > 0) {
-        lines.push("可用专家：");
-        for (const e of all) {
-          lines.push(`- ${e.name}${e.id ? `（${e.id}）` : ""}${e.builtin ? " [内置]" : ""}`);
-        }
-      }
-      note = lines.join("\n");
+      const key = arg.toLowerCase();
+      const byId = all.filter((e) => e.id.toLowerCase() === key);
+      const matches = byId.length ? byId : all.filter((e) => e.name.toLowerCase() === key);
+      if (!matches.length) return "未找到专家，请用 /expert-list 核对名称或 ID。";
+      if (matches.length > 1) return "专家名称有歧义，请用 /expert-use 指定唯一的专家 ID。";
+      const expert = setSessionExpert(pluginRoot, dataRoot, sessionId, matches[0].id);
+      const result = `已为当前会话激活专家：${expert.name}`;
+      try { rememberChoice(dataRoot, expert.id); } catch { return `${result}（最近使用记录未更新）`; }
+      return result;
     }
-  }
-
-  const expert = resolveSessionExpert(sessionId, input);
-  if (!expert) {
-    if (note) {
-      output({
-        hookSpecificOutput: {
-          hookEventName: "UserPromptSubmit",
-          additionalContext: note,
-        },
-      });
+    if (action === "off") {
+      if (arg) return "用法：/expert-off";
+      clearSessionExpert(dataRoot, sessionId);
+      return "已关闭当前会话专家。";
     }
-    return;
+    if (action === "auto") {
+      if (arg) return "用法：/expert-auto";
+      followProject(dataRoot, sessionId);
+    }
+  } catch {
+    return "专家切换失败，请检查插件数据目录和写入权限；不要声称已切换。";
   }
-
-  const scopeHint = expert.restrictCustomOnly !== false
-    ? "系统内置与插件自带的 Skill / MCP 默认允许，仅拦截未绑定的自定义 Skill / MCP"
-    : "仅允许调用其绑定范围内的 Skill / MCP";
-  const sourceHint = isSessionExplicit(dataRoot, sessionId) ? "" : " · 项目默认";
-  const reminder = `当前会话专家：${expert.name}${sourceHint}（${scopeHint}；切换用 /expert-use <名称>，关闭用 /expert-off）`;
-  const extra = note ? `\n${note}` : "";
-  output({
-    hookSpecificOutput: {
-      hookEventName: "UserPromptSubmit",
-      additionalContext: reminder + extra,
-    },
-  });
+  return "";
 }
 
-function handlePreTool(input) {
-  const sessionId = input.session_id;
-  if (!sessionId) return;
-  const expert = resolveSessionExpert(sessionId, input);
-  if (!expert) return;
-
-  const toolName = String(input.tool_name || "");
-  const toolInput = input.tool_input && typeof input.tool_input === "object" ? input.tool_input : {};
-
-  if (toolName === "Skill") {
-    if (expert.allowAllSkills) return;
-    const skill = String(toolInput.skill || "").trim();
-    if (!skill) return;
-    const allowed = (expert.skills || []).some((rule) => skillMatches(rule, skill));
-    if (allowed) return;
-    // 默认只限制用户自定义 Skill；系统内置与插件自带的 Skill 放行。
-    if (expert.restrictCustomOnly !== false) {
-      const customSkills = collectCustomSkillNames(dataRoot, input.cwd);
-      if (!isCustomSkillName(skill, customSkills)) return;
-      output({
-        hookSpecificOutput: {
-          hookEventName: "PreToolUse",
-          permissionDecision: "deny",
-          permissionDecisionReason: `当前会话专家「${expert.name}」未绑定自定义 skill「${skill}」，已拒绝调用。可在专家设置里绑定该 Skill，或关闭「仅限制自定义 Skill/MCP」。`,
-        },
-      });
-      return;
-    }
-    output({
-      hookSpecificOutput: {
-        hookEventName: "PreToolUse",
-        permissionDecision: "deny",
-        permissionDecisionReason: `当前会话专家「${expert.name}」未绑定 skill「${skill}」，已拒绝调用。可使用技能：${(expert.skills || []).join("、") || "无"}。`,
-      },
-    });
-    return;
+function runTask(expert, policy, arg) {
+  const failed = (reason) => `快捷任务未执行：${reason} 请只说明原因，不要执行任务或调用工具。`;
+  if (!expert) return failed("当前会话没有生效的专家。");
+  const match = /^(\S+)(?:[ \t]+(.+))?$/.exec(arg);
+  if (!match) return failed("用法：/expert-run <任务ID> [JSON参数]");
+  const [, id, json] = match;
+  let values = {};
+  try { if (json) values = JSON.parse(json); } catch { return failed("参数必须是有效的 JSON 对象。"); }
+  if (!values || typeof values !== "object" || Array.isArray(values)) return failed("参数必须是 JSON 对象。");
+  // Panel-generated references may pin a task to the expert shown at preview.
+  if ((Object.hasOwn(values, "$expert") && values.$expert !== expert.id) ||
+      (Object.hasOwn(values, "$revision") && values.$revision !== expert.updatedAt)) {
+    return failed("专家或任务版本已变化，请重新选择并预览。");
   }
-
-  if (toolName.startsWith("mcp__")) {
-    if (expert.allowAllMcp) return;
-    const parsed = parseMcpToolName(toolName);
-    if (!parsed) return;
-    const allowed = mcpServerMatches(expert, parsed.server, toolName);
-    if (allowed) return;
-    // 默认只限制用户自定义 MCP；系统内置与插件自带的 MCP 放行。
-    if (expert.restrictCustomOnly !== false) {
-      const customServers = collectCustomMcpServers(input.cwd);
-      const hit = matchCustomMcpTool(toolName, customServers);
-      if (!hit) return;
-      const rawNames = hit.rawNames && hit.rawNames.length ? hit.rawNames : [parsed.server];
-      const bound = rawNames.some((name) =>
-        (expert.mcpServers || []).some((rule) => String(rule).trim().toLowerCase() === String(name).toLowerCase()),
-      );
-      if (bound) return;
-      output({
-        hookSpecificOutput: {
-          hookEventName: "PreToolUse",
-          permissionDecision: "deny",
-          permissionDecisionReason: `当前会话专家「${expert.name}」未绑定自定义 MCP 服务器「${rawNames.join(" / ")}」，已拒绝调用 ${toolName}。可在专家设置里绑定该 MCP，或关闭「仅限制自定义 Skill/MCP」。`,
-        },
-      });
-      return;
-    }
-    output({
-      hookSpecificOutput: {
-        hookEventName: "PreToolUse",
-        permissionDecision: "deny",
-        permissionDecisionReason: `当前会话专家「${expert.name}」未绑定 MCP 服务器「${parsed.server}」，已拒绝调用 ${toolName}。可在专家设置里绑定 MCP server：${(expert.mcpServers || []).join("、") || "无"}。`,
-      },
-    });
+  delete values.$expert;
+  delete values.$revision;
+  try {
+    return renderTask(expert, id, values, policy);
+  } catch (error) {
+    return failed(error.message);
   }
 }
 
-const input = parseInput();
+function reportCommand(cmd, state, policy) {
+  const { expert, mode, projectDefaultExpertId } = state;
+  if (cmd.action === "run") return runTask(expert, policy, cmd.arg);
+  if (cmd.action === "auto") return `已恢复跟随项目 · ${expert?.name || "无"}`;
+  if (cmd.action !== "list" && cmd.action !== "who") return "";
+  const origin = { auto: "跟随项目", manual: "指定专家", off: "关闭专家" }[mode];
+  return [
+    `当前专家：${expert?.name || "无"}（${origin}）`,
+    `项目默认专家 ID：${projectDefaultExpertId || "无"}`,
+    "可用专家：",
+    ...listExperts(pluginRoot, dataRoot).map((e) => `- ${e.name}（${e.id}）${e.builtin ? " [内置]" : ""}`),
+  ].join("\n");
+}
+
+function beginTurn(input) {
+  const start = mode === "session-start";
+  const file = runFile(input.session_id);
+  const previous = readRun(file);
+  const cmd = !start && matchCommand(input.prompt);
+  const result = cmd && applyChoice(cmd, input.session_id);
+  const state = resolve(input);
+  const { expert } = state;
+  const current = snapshot(state);
+  const lines = [];
+  if (expert) {
+    if (start || previous?.revision !== current.revision || previous?.blocked) {
+      lines.push(personaBlock(state, current));
+    } else {
+      lines.push(`当前会话专家：${expert.name}（${state.mode === "auto" ? "跟随项目" : "指定专家"}），沿用最近一次完整配置。`);
+    }
+  } else if (previous?.revision) {
+    lines.push("已撤销此前的专家指令和记忆，不再沿用原专家的人设、规则或工具限制。历史消息不会被删除。");
+  }
+  if (cmd) lines.push(result || reportCommand(cmd, state, current.policy));
+  writeJsonAtomic(file, { id: randomUUID(), revision: current.revision });
+  const additionalContext = lines.filter(Boolean).join("\n\n");
+  if (additionalContext) output(start ? "SessionStart" : "UserPromptSubmit", { additionalContext });
+}
+
+function preTool(input) {
+  const name = input.tool_name;
+  const mcp = typeof name === "string" && name.startsWith("mcp__");
+  if (!mcp && name !== "Skill") return;
+  const state = resolve(input);
+  if (mcp) observeTool(dataRoot, state.projectPath, name);
+  const file = runFile(input.session_id);
+  const previous = readRun(file);
+  const current = snapshot(state);
+  // No reliable host turn ID: latch a detected change until the next prompt,
+  // even when a panel switch is undone before the next tool call.
+  if (previous && (previous.blocked || previous.revision !== current.revision)) {
+    if (!previous.blocked && readRun(file)?.id === previous.id) {
+      writeJsonAtomic(file, { ...previous, blocked: true });
+    }
+    return deny("专家或其生效配置已变化，本轮剩余 Skill / MCP 调用已暂停。请在下一轮提交后重试。");
+  }
+  if (!state.expert) return;
+  const reason = mcp ? current.policy.denyMcp(name)
+    : current.policy.denySkill(String(input.tool_input?.skill || "").trim());
+  if (reason) deny(`当前会话专家「${state.expert.name}」${reason}`);
+}
+
 try {
-  if (MODE === "session-start") handleSessionStart(input);
-  else if (MODE === "user-prompt") handleUserPrompt(input);
-  else if (MODE === "pre-tool") handlePreTool(input);
-} catch (error) {
-  // never break the user's turn because of a hook bug
-  process.stderr.write(`expert-hook error: ${error?.message || error}\n`);
+  const input = JSON.parse(fs.readFileSync(0, "utf8") || "{}");
+  if (typeof input?.session_id === "string" && input.session_id.trim()) {
+    if (mode === "session-start" || mode === "user-prompt") beginTurn(input);
+    else if (mode === "pre-tool") preTool(input);
+  }
+} catch {
+  // Do not leak input, JSON parser excerpts or local file paths to host logs.
+  if (mode === "pre-tool") deny("无法核对当前专家授权，已暂停调用。请检查插件数据并在下一轮重试。");
+  else {
+    process.stderr.write("无法初始化专家运行记录，请检查插件数据后重新提交。\n");
+    process.exitCode = 2;
+  }
 }
-process.exit(0);
