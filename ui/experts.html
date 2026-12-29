@@ -231,38 +231,73 @@
         font-size: var(--font-xs); color: var(--sub); background: var(--surface-2);
       }
       .project-chip.active { color: var(--accent); border-color: transparent; background: var(--accent-bg); }
+      [hidden], body.quick .manage { display:none !important; }
+      * { overflow-wrap:anywhere; }
+      button:focus-visible, summary:focus-visible { outline:2px solid var(--accent); outline-offset:2px; }
+      .wrap { max-width:860px; }
+      .session-select { min-width:0; max-width:100%; flex:1 1 155px; }
+      .topbar, .row { flex-wrap:wrap; }
+      .toolbar, .stack { display:flex; flex-wrap:wrap; gap:7px; margin:9px 0; }
+      .stack { flex-direction:column; }
+      .toolbar input[type="search"] { flex:1 1 150px; min-width:0; }
+      .toolbar button[aria-pressed=true], button.starred { color:var(--accent); background:var(--accent-bg); border-color:transparent; }
+      .chooser { display:flex; align-items:center; gap:8px; padding:6px 0; border-bottom:1px solid var(--border); }
+      .chooser .pick { min-width:0; flex:1; text-align:left; white-space:normal; background:transparent; border-color:transparent; }
+      .chooser .pick:hover, .chooser .picked { background:var(--accent-bg); }
+      .chooser .pick small { display:block; font-size:12px; color:var(--sub); margin-top:3px; }
+      .chooser .pick:disabled { opacity:1; }
+      .group { margin-top:12px; }
+      .group > summary, details > summary { cursor:pointer; font-weight:600; padding:5px 0; }
+      .group { border-top:1px solid var(--border); padding-top:6px; }
+      .panel-note { white-space:pre-wrap; color:var(--sub); font-size:12px; margin:6px 0; }
+      .editor-sessions:empty, .toolbar:empty, .panel-note:empty { display:none; }
+      .row > *, .grid-2 > *, .checklist > * { min-width:0; max-width:100%; }
+      .list-row { background:var(--bg); padding:9px; border:1px solid var(--border); border-radius:8px; margin:6px 0; }
+      .list-row select { width:auto; max-width:100%; flex-shrink:0; }
+      .list-row label { display:flex; gap:6px; align-items:baseline; margin:4px 0; }
+      .list-row label.field { display:block; }
+      .edit-footer { position:sticky; bottom:0; background:var(--surface); padding:10px 0 2px; border-top:1px solid var(--border); margin-top:10px; }
+      .danger-text { color:var(--danger); }
+      .session-bar { gap:6px; }
+      .panel-note, .badge { max-width:100%; }
+      body.quick .wrap { padding:12px; }
+      @media (max-width:380px) { .wrap { padding:10px; } .card { padding:10px; } button { padding:5px 8px; } }
     </style>
   </head>
   <body>
     <div class="wrap">
-      <div class="toast" id="toast"></div>
-
+      <div class="toast" id="toast" role="status"></div>
       <div class="topbar">
-        <h1>专家</h1>
+        <h1 id="title">专家</h1>
         <div class="row">
-          <button id="btn-refresh" title="刷新">刷新</button>
-          <button id="btn-new" class="primary">+ 新建专家</button>
+          <button id="btn-refresh">刷新</button>
+          <button class="manage" id="btn-import">导入</button>
+          <button id="btn-new" class="primary manage">＋ 新建专家</button>
         </div>
       </div>
-      <p class="sub" id="session-info">正在加载…</p>
-
-      <div class="card" id="session-card">
+      <section class="card" id="session-card">
         <div class="session-bar">
-          <span class="muted session-label">当前会话</span>
-          <select id="session-select" class="session-select"></select>
-          <span id="active-expert-line"></span>
-          <button id="btn-clear" class="sm danger hidden">关闭专家</button>
+          <label class="session-label" for="session-select">目标会话</label>
+          <select class="session-select" id="session-select"></select>
         </div>
-        <div id="session-bound" class="session-bound"></div>
-      </div>
-
-      <div id="editor-wrap" class="card hidden">
-        <div class="row">
-          <strong id="editor-title">新建专家</strong>
-          <span class="spacer"></span>
-          <span class="muted" style="font-size: var(--font-sm)" id="editor-id-hint"></span>
+        <div class="toolbar">
+          <strong id="active-expert-line"></strong><span class="spacer"></span>
+          <button class="sm" id="btn-auto">跟随项目</button><button class="sm" id="btn-clear">关闭专家</button>
         </div>
-        <div class="grid-2">
+        <details id="policy"><summary class="muted">当前工具权限</summary><div id="policy-text" class="panel-note"></div></details>
+        <div id="shortcuts" class="toolbar"></div>
+        <div class="row manage">
+          <button class="sm" id="btn-memories">管理记忆</button>
+          <button class="sm" id="btn-capture">从会话生成专家</button>
+        </div>
+      </section>
+      <section id="operation" class="card" hidden></section>
+      <section id="draft-list" class="toolbar manage"></section>
+      <section id="editor-wrap" class="card hidden manage">
+        <div class="row"><strong id="editor-title"></strong><span class="spacer"></span><span id="draft-status" class="muted"></span></div>
+        <div id="review-info" class="panel-note"></div>
+        <div id="basic-fields">
+      <div class="grid-2">
           <label class="field">
             <span>名称 *</span>
             <input type="text" id="ed-name" placeholder="例如：安全审计专家" />
@@ -284,6 +319,28 @@
           <span>规则（每行一条）</span>
           <textarea id="ed-rules" rows="3" placeholder="不臆造漏洞，必须有依据&#10;结论按 严重/高/中/低 分级"></textarea>
         </label>
+        </div>
+        <details class="group" id="tool-group"><summary>工具权限</summary>
+        <label class="checklist" style="margin-top: 4px">
+          <input type="checkbox" id="ed-restrict-custom-only" checked />
+          <span>仅限制自定义 Skill / MCP（系统内置与插件自带的默认放行）</span>
+        </label>
+
+          <div class="toolbar"><b>Skills</b><label><input type="checkbox" id="ed-allow-all-skills">允许全部 Skills</label></div>
+          <div id="ed-skills" class="checklist"></div>
+          <label class="field"><span>其他 Skill（逗号分隔）</span><input id="ed-skills-extra" type="text"></label>
+          <div class="toolbar"><b>MCP</b><label><input type="checkbox" id="ed-allow-all-mcp">允许全部 MCP</label></div>
+          <p class="panel-note">仅列出本项目已观察或手动指定的工具，并非完整目录。选择整台服务将包括未来新增工具。若要禁止未列出的内置或插件工具，请取消「仅限制自定义」。</p>
+          <div id="ed-mcp"></div>
+          <label class="field"><span>其他整台服务（逗号分隔）</span><input id="ed-mcp-extra" type="text" placeholder="只填服务器名称"></label>
+          <label class="field"><span>其他单项授权（每行一个完整 ID）</span><textarea rows="2" id="ed-tools-extra" placeholder="mcp__pts__query"></textarea></label>
+          <div id="policy-hint" class="panel-note" role="status"></div>
+        </details>
+        <details class="group" id="task-group"><summary>快捷任务</summary>
+          <p class="panel-note">步骤是对话模板，不会在后台执行。参数可用 {{产品}} 引用。</p>
+          <div id="task-editor"></div><button id="btn-add-task" class="sm">＋ 新增任务</button>
+        </details>
+        <details class="group" id="binding-group"><summary>项目和会话绑定</summary>
         <div class="field">
           <span>绑定项目文件夹（该目录及其子目录下新开的会话默认使用此专家；已单独设置/关闭专家的会话不受影响）</span>
           <div class="editor-sessions" id="ed-projects"></div>
@@ -293,60 +350,25 @@
           </div>
         </div>
         <div class="field">
-          <span>绑定会话（可多选，绑定后作为这些会话的默认专家，在会话启动/恢复时生效）</span>
+          <span>绑定会话（可多选，勾选会替换原专家，取消勾选将恢复跟随项目）</span>
           <div class="editor-sessions" id="ed-sessions"></div>
         </div>
 
-        <label class="checklist" style="margin-top: 4px">
-          <input type="checkbox" id="ed-restrict-custom-only" checked />
-          <span>仅限制自定义 Skill / MCP（系统内置与插件自带的默认放行）</span>
-        </label>
-
-        <div class="grid-2">
-          <div>
-            <label class="field">
-              <span>绑定的自定义 Skills</span>
-              <div class="checklist" id="ed-skills"></div>
-            </label>
-            <label class="field">
-              <span>其它 Skill（逗号分隔，可填插件限定名或短名）</span>
-              <input type="text" id="ed-skills-extra" placeholder="security-review, code-review" />
-            </label>
-            <p class="muted" style="font-size: var(--font-xs); margin: 2px 0 0" id="custom-skills-hint"></p>
-            <label class="checklist" style="margin-top: 8px">
-              <input type="checkbox" id="ed-allow-all-skills" />
-              <span>允许全部 Skills（不限制）</span>
-            </label>
-          </div>
-          <div>
-            <label class="field">
-              <span>绑定的自定义 MCP 服务器</span>
-              <div class="checklist" id="ed-mcp"></div>
-            </label>
-            <label class="field">
-              <span>其它 MCP（逗号分隔，可填 server 名）</span>
-              <input type="text" id="ed-mcp-extra" placeholder="pts, crm" />
-            </label>
-            <p class="muted" style="font-size: var(--font-xs); margin: 2px 0 0" id="custom-mcp-hint"></p>
-            <label class="checklist" style="margin-top: 8px">
-              <input type="checkbox" id="ed-allow-all-mcp" />
-              <span>允许全部 MCP（不限制）</span>
-            </label>
-          </div>
+        </details>
+        <div class="edit-footer">
+          <label id="review-check" hidden><input type="checkbox" id="review-confirm">我已复核人设、任务及授权范围</label>
+          <div class="toolbar"><button id="btn-save-expert" class="primary">保存专家</button>
+            <button id="btn-keep">保留草稿</button><button id="btn-cancel-edit">放弃</button>
+            <button id="btn-save-as" class="sm">另存为副本</button></div>
+          <div id="leave" class="row" hidden><span>确定放弃当前修改？</span><button id="discard" class="danger">放弃草稿</button><button id="stay">继续编辑</button></div>
         </div>
-
-        <div class="row" style="margin-top: 14px">
-          <button id="btn-save-expert" class="primary">保存专家</button>
-          <button id="btn-cancel-edit">取消</button>
-          <span class="spacer"></span>
-          <span class="muted" style="font-size: var(--font-xs)">内置专家不可直接修改，保存时请修改 ID 另存为用户专家</span>
-        </div>
+      </section>
+      <div class="toolbar">
+        <input id="filter" type="search" placeholder="搜索专家名称、简介或 ID" aria-label="搜索专家">
+        <button id="favorites" aria-pressed="false">收藏</button><button id="recent" aria-pressed="false">最近</button>
       </div>
-
-      <div class="section-title">专家列表</div>
       <div id="expert-list"></div>
-      <div class="divider"></div>
-      <div class="section-title">Skill 库（绑定文件夹）</div>
+      <details class="group manage"><summary>Skill 库</summary>
       <div class="card">
         <div class="row">
           <input type="text" id="skill-root-input" placeholder="输入 Skill 库文件夹路径，例如 ~/skills 或 /Users/me/skill库" style="flex:1; min-width: 220px" />
@@ -359,6 +381,7 @@
         <div id="skill-roots" class="root-list"></div>
         <div id="library-skills" class="skill-list"></div>
       </div>
+      </details>
     </div>
 
     <script>
@@ -381,7 +404,7 @@
           customSkills: [],
           customMcpServers: [],
           editing: null, // expert object being edited, or null
-          pendingDeleteId: null,
+          favorites: [], recent: [], drafts: [], bindingValues: {}, sources: [], knownTools: [],
         };
 
         var el = function (id) { return document.getElementById(id); };
@@ -436,18 +459,6 @@
             .filter(Boolean);
         }
 
-        function unique(arr) {
-          var seen = {};
-          var out = [];
-          for (var i = 0; i < arr.length; i++) {
-            var k = String(arr[i]).toLowerCase();
-            if (!k || seen[k]) continue;
-            seen[k] = true;
-            out.push(String(arr[i]));
-          }
-          return out;
-        }
-
         // ---------- rendering ----------
 
         function sessionLabel(s) {
@@ -478,178 +489,159 @@
           return s ? sessionLabel(s) : (id || "");
         }
 
-        function sessionChip(sessionId, extraClass) {
-          var label = sessionLabelById(sessionId);
-          return '<span class="session-chip' + (extraClass ? " " + extraClass : "") + '" title="' + esc(sessionId) + '">' +
-            esc(label || sessionId) + "</span>";
+        function node(tag, text, css) {
+          const n = document.createElement(tag);
+          if (text !== undefined) n.textContent = text;
+          if (css) n.className = css;
+          return n;
         }
 
+        function action(button, handler) {
+          button.onclick = async () => {
+            if (button.dataset.busy) return;
+            button.dataset.busy = '1';
+            try { await handler(); }
+            catch (err) { toast(err.message || String(err), 'error'); }
+            finally { delete button.dataset.busy; }
+          };
+          return button;
+        }
+        function button(label, fn, css = 'sm') { return action(node('button', label, css), fn); }
+        function note(text) { return node('div', text, 'panel-note'); }
+        function option(label, value) { return new Option(label, value); }
+        function field(container, label, value, rows = 0) {
+          const wrap = node('label', '', 'field');
+          const input = node(rows ? 'textarea' : 'input');
+          if (rows) input.rows = rows; else input.type = 'text';
+          input.value = value || '';
+          wrap.append(node('span', label), input);
+          container.append(wrap);
+          return input;
+        }
+        function sessionTarget() {
+          return { sessionId: state.sessionId, projectPath: state.projectPath, expertId: state.activeExpert?.id || '' };
+        }
         function renderSession() {
-          var sessions = state.sessions || [];
-          var focused = state.focusedSessionId || state.sessionId;
-          el("session-info").textContent = state.sessionId
-            ? "当前会话：" + (sessionLabelById(state.sessionId) || state.sessionId) + "（每个会话只能激活一个专家）"
-            : focused ? "当前会话：" + (sessionLabelById(focused) || focused) : "未检测到可用会话，请先在左侧打开一个会话";
-
-          var sel = el("session-select");
-          sel.innerHTML = "";
-          if (sessions.length === 0) {
-            var opt = document.createElement("option");
-            opt.value = "";
-            opt.textContent = "（无可见会话）";
-            sel.appendChild(opt);
-            sel.disabled = true;
-          } else {
-            sel.disabled = false;
-            sessions.forEach(function (s) {
-              var o = document.createElement("option");
-              o.value = s.sessionId;
-              o.textContent = (s.focused ? "● " : "") + sessionLabel(s) + (s.isDraft ? "（草稿）" : "");
-              if (s.sessionId === state.sessionId) o.selected = true;
-              sel.appendChild(o);
-            });
+          const sel = el('session-select');
+          sel.replaceChildren();
+          if (!state.sessionId) sel.add(option('请选择会话', ''));
+          for (const s of state.sessions) {
+            const o = option((s.focused ? '● ' : '') + sessionLabel(s), s.sessionId);
+            o.title = s.sessionId;
+            sel.add(o);
           }
-
-          var active = state.activeExpert;
-          el("active-expert-line").innerHTML = active
-            ? '<span class="active-pill">● ' + esc(active.name) + "</span>" +
-              (state.activeExplicit ? "" : ' <span class="muted" style="font-size:var(--font-xs)">（按项目默认）</span>')
-            : '<span class="muted">未选择专家</span>';
-          el("btn-clear").classList.toggle("hidden", !active);
-
-          var boundWrap = el("session-bound");
-          boundWrap.innerHTML = "";
-          if (active) {
-            boundWrap.innerHTML = '<span class="muted" style="font-size:var(--font-xs)">当前会话专家：</span>' + sessionChip(state.sessionId, "active");
-          }
-          // show which experts have bound the selected session
-          var boundExperts = (state.experts || []).filter(function (ex) {
-            return (ex.boundSessionIds || []).indexOf(state.sessionId) !== -1;
-          });
-          if (boundExperts.length) {
-            var wrap2 = document.createElement("div");
-            wrap2.className = "bound-list";
-            boundExperts.forEach(function (ex) {
-              var chip = document.createElement("span");
-              chip.className = "session-chip";
-              chip.textContent = "绑定到：" + ex.name;
-              chip.title = active && active.id === ex.id ? "当前已启用该专家" : "为当前会话启用该专家";
-              if (!(active && active.id === ex.id)) {
-                chip.classList.add("clickable");
-                chip.addEventListener("click", function () { useExpert(ex); });
-              }
-              wrap2.appendChild(chip);
-            });
-            boundWrap.appendChild(wrap2);
-          }
+          sel.value = state.sessionId || '';
+          sel.disabled = state.quick || !state.sessions.length;
+          const active = state.activeExpert;
+          const origin = { auto: '跟随项目', manual: '已指定', off: '已关闭' }[state.mode];
+          el('active-expert-line').textContent = origin + (active ? ' · ' + active.name : state.mode === 'auto' ? ' · 无' : '');
+          const def = state.experts.find(x => x.id === state.projectDefaultExpertId);
+          el('btn-auto').textContent = '跟随项目' + (def && state.mode !== 'auto' ? ' · ' + def.name : '');
+          el('btn-auto').disabled = !state.sessionId || state.mode === 'auto';
+          el('btn-clear').disabled = !state.sessionId || state.mode === 'off';
+          el('policy').hidden = !active;
+          el('policy-text').textContent = state.activePolicy;
+          el('btn-memories').disabled = !active;
+          el('btn-capture').disabled = !state.sessionId;
+          el('shortcuts').replaceChildren(...(active?.tasks || []).map(t => button(t.name, () => taskPreview(t))));
+          document.body.classList.toggle('quick', state.quick);
+          el('title').textContent = state.quick ? '切换专家' : '专家';
         }
 
+        let filter = '';
         function renderExperts() {
-          var list = el("expert-list");
-          list.innerHTML = "";
-          if (!state.experts || state.experts.length === 0) {
-            list.innerHTML = '<div class="card empty">还没有专家，点击右上角「+ 新建专家」创建一个。</div>';
-            return;
-          }
-          state.experts.forEach(function (ex) {
-            var isActive = state.activeExpert && state.activeExpert.id === ex.id;
-            var card = document.createElement("div");
-            card.className = "card";
-
-            var badges = [];
-            badges.push('<span class="badge' + (ex.builtin ? "" : " blue") + '">' + (ex.builtin ? "内置" : "用户") + "</span>");
-            if (isActive) badges.push('<span class="badge green">当前</span>');
-            if (ex.allowAllSkills) badges.push('<span class="badge">Skills: 全部</span>');
-            else if (ex.restrictCustomOnly !== false) badges.push('<span class="badge">Skills: 内置/插件' + ((ex.skills || []).length ? " + " + esc(ex.skills.join(", ")) : "（自定义未绑定）") + "</span>");
-            else if ((ex.skills || []).length) badges.push('<span class="badge">Skills: ' + esc(ex.skills.join(", ")) + "</span>");
-            else badges.push('<span class="badge">Skills: 无</span>');
-            if (ex.allowAllMcp) badges.push('<span class="badge">MCP: 全部</span>');
-            else if (ex.restrictCustomOnly !== false) badges.push('<span class="badge">MCP: 内置/插件' + ((ex.mcpServers || []).length ? " + " + esc(ex.mcpServers.join(", ")) : "（自定义未绑定）") + "</span>");
-            else if ((ex.mcpServers || []).length) badges.push('<span class="badge">MCP: ' + esc(ex.mcpServers.join(", ")) + "</span>");
-            else badges.push('<span class="badge">MCP: 无</span>');
-            if ((ex.boundSessionIds || []).length) badges.push('<span class="badge blue">绑定会话: ' + ex.boundSessionIds.length + "</span>");
-            if ((ex.projectPaths || []).length) badges.push('<span class="badge blue">绑定项目: ' + ex.projectPaths.length + "</span>");
-
-            card.innerHTML =
-              '<div class="expert-card">' +
-                '<div class="expert-main">' +
-                  '<div class="expert-name">' + esc(ex.name) + ' <span class="muted mono" style="font-weight:400">' + esc(ex.id) + "</span></div>" +
-                  (ex.description ? '<div class="expert-desc">' + esc(ex.description) + "</div>" : "") +
-                  '<div class="badges">' + badges.join("") + "</div>" +
-                  (function () {
-                    var paths = ex.projectPaths || [];
-                    if (!paths.length) return "";
-                    return '<div class="bound-list">' + paths.map(function (p) {
-                      return '<span class="project-chip" title="' + esc(p) + '">📁 ' + esc(p) + "</span>";
-                    }).join("") + "</div>";
-                  })() +
-                  (function () {
-                    var ids = ex.boundSessionIds || [];
-                    if (!ids.length) return '<div class="bound-list"><span class="muted" style="font-size:var(--font-xs)">未绑定会话</span></div>';
-                    return '<div class="bound-list">' + ids.map(function (id) {
-                      return '<span class="session-chip clickable" data-session-id="' + esc(id) + '" title="' + esc(id) + '">' +
-                        esc(sessionLabelById(id) || id) +
-                        "</span>";
-                    }).join("") + "</div>";
-                  })() +
-                "</div>" +
-              "</div>";
-
-            var actions = document.createElement("div");
-            actions.className = "row";
-            actions.style.marginTop = "10px";
-
-            var btnUse = document.createElement("button");
-            btnUse.className = isActive ? "sm" : "sm primary";
-            btnUse.textContent = isActive ? "已激活" : "设为当前";
-            btnUse.disabled = !!isActive || !state.sessionId;
-            btnUse.addEventListener("click", function () { useExpert(ex); });
-            actions.appendChild(btnUse);
-
-            var btnEdit = document.createElement("button");
-            btnEdit.className = "sm";
-            btnEdit.textContent = ex.builtin ? "复制" : "编辑";
-            btnEdit.addEventListener("click", function () { startEdit(ex); });
-            actions.appendChild(btnEdit);
-
-            if (state.pendingDeleteId === ex.id) {
-              var confirmRow = document.createElement("div");
-              confirmRow.className = "confirm-row";
-              confirmRow.innerHTML =
-                '<span class="confirm-text">' +
-                esc(ex.builtin
-                  ? "隐藏内置专家「" + ex.name + "」？"
-                  : "确定删除专家「" + ex.name + "」吗？") +
-                "</span>";
-              var btnYes = document.createElement("button");
-              btnYes.className = "sm danger";
-              btnYes.textContent = "确认删除";
-              btnYes.addEventListener("click", function () { doRemoveExpert(ex); });
-              var btnNo = document.createElement("button");
-              btnNo.className = "sm";
-              btnNo.textContent = "取消";
-              btnNo.addEventListener("click", function () {
-                state.pendingDeleteId = null;
+          const list = el('expert-list');
+          list.replaceChildren();
+          const query = el('filter').value.toLowerCase().trim();
+          const items = state.experts.filter(ex => [ex.name, ex.id, ex.description].some(s => s.toLowerCase().includes(query)));
+          const seen = new Set();
+          const groups = filter ? [filter] : ['favorites', 'recent', 'all'];
+          for (const group of groups) {
+            const experts = group === 'all' ? items : state[group].map(id => items.find(x => x.id === id)).filter(Boolean);
+            const fresh = experts.filter(x => !seen.has(x.id));
+            if (!fresh.length) continue;
+            const heading = { favorites: '收藏', recent: '最近使用', all: seen.size ? '其他专家' : '全部专家' }[group];
+            list.append(node('div', heading + ' · ' + fresh.length, 'section-title'));
+            for (const ex of fresh) {
+              seen.add(ex.id);
+              const selected = ex.id === state.activeExpert?.id;
+              const starred = state.favorites.includes(ex.id);
+              const row = node('div', '', 'chooser');
+              const star = button(starred ? '★' : '☆', async () => {
+                Object.assign(state, await call('favorite', { expertId: ex.id, enabled: !starred }));
                 renderExperts();
-              });
-              confirmRow.appendChild(btnYes);
-              confirmRow.appendChild(btnNo);
-              actions.appendChild(confirmRow);
-            } else {
-              var btnDel = document.createElement("button");
-              btnDel.className = "sm danger";
-              btnDel.textContent = "删除";
-              if (ex.builtin) btnDel.title = "删除内置专家只是隐藏";
-              btnDel.addEventListener("click", function () {
-                // 用面板内二次确认代替 window.confirm：视图沙箱可能屏蔽原生确认框
-                state.pendingDeleteId = ex.id;
-                renderExperts();
-              });
-              actions.appendChild(btnDel);
+              }, starred ? 'starred' : 'sm');
+              star.title = (starred ? '取消收藏 ' : '收藏 ') + ex.name;
+              star.setAttribute('aria-label', star.title);
+              const pick = button('', () => changeMode('use-expert', ex.id), 'pick' + (selected ? ' picked' : ''));
+              pick.append(node('b', ex.name + (selected ? ' · 当前' : '')), node('small', ex.id + (ex.description ? ' · ' + ex.description : '')));
+              pick.title = '为目标会话指定此专家';
+              pick.disabled = !state.sessionId || (selected && state.mode === 'manual');
+              row.append(pick, star);
+              if (state.quick) { list.append(row); continue; }
+              const card = node('section', '', 'card');
+              const bar = node('div', '', 'toolbar');
+              const badges = node('div', '', 'badges');
+              for (const text of [ex.builtin ? '内置' : '自建', ex.allowAllSkills ? '全部 Skills' : `Skill ${ex.skills.length}`,
+                ex.allowAllMcp ? '全部 MCP' : `整台 ${ex.mcpServers.length} · 单项 ${ex.mcpTools.length}`, `任务 ${ex.tasks.length}`]) {
+                badges.append(node('span', text, 'badge'));
+              }
+              card.append(row, badges);
+              if (ex.projectPaths.length || ex.boundSessionIds.length) {
+                const details = node('details');
+                details.append(node('summary', `绑定 ${ex.projectPaths.length} 个项目 · ${ex.boundSessionIds.length} 个会话`, 'muted'));
+                ex.projectPaths.forEach(p => details.append(note(p)));
+                ex.boundSessionIds.forEach(id => details.append(button(sessionLabelById(id), () => refresh(id))));
+                card.append(details);
+              }
+              const set = button(selected && state.mode === 'manual' ? '已指定' : '设为当前', () => pick.click(), 'sm primary');
+              set.disabled = pick.disabled;
+              bar.append(set);
+              if (!ex.builtin) bar.append(button('编辑', () => startEdit(ex)));
+              bar.append(button('复制', () => startEdit(ex, 'copy')), button('导出', () => share(ex)));
+              bar.append(button(ex.builtin ? '隐藏' : '删除', () => {
+                const impact = `涉及 ${ex.boundSessionIds.length} 个已指定会话（将关闭）及 ${ex.projectPaths.length} 个项目（重新匹配）。`;
+                bar.replaceChildren(note(impact + (ex.builtin ? '内置文件不变。' : '同时删除该专家所有项目的记忆。')),
+                  button('确认' + (ex.builtin ? '隐藏' : '删除'), async () => {
+                    if (state.editing?.editingId === ex.id) throw new Error('请先处理正在编辑的草稿');
+                    await call('delete-expert', { expertId: ex.id, expectedRevision: ex.updatedAt });
+                    await refresh(state.sessionId);
+                  }, 'sm danger'), button('取消', renderExperts));
+              }, 'sm danger'));
+              card.append(bar);
+              list.append(card);
             }
-            card.appendChild(actions);
-            list.appendChild(card);
-          });
+          }
+          if (!seen.size) list.append(note(query ? '没有匹配的专家' : '这里还没有专家'));
+        }
+
+        let refreshId = 0;
+        async function refresh(id) {
+          const request = ++refreshId;
+          const before = JSON.stringify(sessionTarget());
+          try {
+            const st = await call('get-state', id ? { sessionId: id } : {});
+            if (request !== refreshId) return false;
+            Object.assign(state, st, { sessionId: st.activeSessionId });
+            if (before !== JSON.stringify(sessionTarget())) closeOperation();
+            renderSession();
+            renderExperts();
+            if (!st.quick) {
+              renderSkillLibrary();
+              renderDrafts();
+              if (state.editing) renderChoices();
+            }
+            return true;
+          } catch (err) { toast('刷新失败：' + err.message, 'error'); return false; }
+        }
+        async function changeMode(name, expertId) {
+          if (!state.sessionId || state.switching) return;
+          const sessionId = state.sessionId;
+          state.switching = true;
+          try {
+            await call(name, { sessionId, ...(expertId ? { expertId } : {}) });
+            if (sessionId === state.sessionId && await refresh(sessionId)) toast('选择已保存，将在下次提交时生效', 'ok');
+          } finally { state.switching = false; }
         }
 
         function renderSkillLibrary() {
@@ -701,347 +693,564 @@
           }
         }
 
-        function renderEditorChecklists() {
-          var skillsWrap = el("ed-skills");
-          skillsWrap.innerHTML = "";
-          var skillNames = [];
-          (state.librarySkills || []).forEach(function (s) { skillNames.push(s.name); });
-          (state.experts || []).forEach(function (ex) {
-            (ex.skills || []).forEach(function (s) { skillNames.push(s); });
-          });
-          skillNames = unique(skillNames).filter(function (s) { return s && s !== "*"; });
-          if (skillNames.length === 0) {
-            skillsWrap.innerHTML = '<span class="muted" style="font-size:var(--font-xs)">暂无已发现的 Skill，可在下方手动填写</span>';
-          } else {
-            currentSkillSelection().forEach(function (name) {
-              skillsWrap.appendChild(makeCheck("skill", name, true));
+        // 编辑表单独立于服务器快照。刷新只换候选列表，不用原专家覆写草稿。
+        const lines = value => String(value || '').split(/\r?\n/).map(x => x.trim()).filter(Boolean);
+        const distinct = values => [...new Set(values.filter(Boolean))];
+        const inputs = {
+          name: 'ed-name', id: 'ed-id', description: 'ed-desc', persona: 'ed-persona', rulesText: 'ed-rules',
+          extraSkills: 'ed-skills-extra', extraServers: 'ed-mcp-extra', extraTools: 'ed-tools-extra', extraProject: 'ed-project-input',
+          allowAllSkills: 'ed-allow-all-skills', allowAllMcp: 'ed-allow-all-mcp', restrictCustomOnly: 'ed-restrict-custom-only',
+        };
+        let draftKey, draftRevision, draftQueue = Promise.resolve(), dirty = false, changeNumber = 0;
+        const keyForDraft = () => Array.from(crypto.getRandomValues(new Uint32Array(4)), n => n.toString(16).padStart(8, '0')).join('');
+        function renderDrafts() {
+          const box = el('draft-list');
+          box.replaceChildren();
+          for (const meta of state.drafts) {
+            if (state.editing && meta.key === draftKey) continue;
+            const open = button('恢复 · ' + meta.name, async () => {
+              requireEmptyEditor();
+              const result = await call('load-draft', { key: meta.key });
+              requireEmptyEditor();
+              showDraft(result.draft, meta.key, result.revision);
             });
-            skillNames.forEach(function (name) {
-              if (currentSkillSelection().indexOf(name) !== -1) return;
-              skillsWrap.appendChild(makeCheck("skill", name, false));
-            });
-          }
-
-          var mcpWrap = el("ed-mcp");
-          mcpWrap.innerHTML = "";
-          var mcpNames = unique((state.mcpServers || []).concat(state.customMcpServers || []).concat(currentMcpSelection()));
-          if (mcpNames.length === 0) {
-            mcpWrap.innerHTML = '<span class="muted" style="font-size:var(--font-xs)">当前 ZCode 未配置 MCP server，可在下方手动填写</span>';
-          } else {
-            mcpNames.forEach(function (name) {
-              mcpWrap.appendChild(makeCheck("mcp", name, currentMcpSelection().indexOf(name) !== -1));
-            });
+            open.disabled = !!meta.invalid;
+            open.title = meta.invalid ? '无法读取' : new Date(meta.revision).toLocaleString();
+            box.append(open);
           }
         }
-
-        function makeCheck(group, value, checked) {
-          var label = document.createElement("label");
-          var input = document.createElement("input");
-          input.type = "checkbox";
-          input.dataset.group = group;
-          input.value = value;
-          input.checked = !!checked;
-          var span = document.createElement("span");
-          span.textContent = value;
-          label.appendChild(input);
-          label.appendChild(span);
-          return label;
-        }
-
-        // When editing an existing expert, the checkboxes reflect its current lists.
-        function currentSkillSelection() {
-          return state.editing && Array.isArray(state.editing.skills) ? state.editing.skills.slice() : [];
-        }
-        function currentMcpSelection() {
-          return state.editing && Array.isArray(state.editing.mcpServers) ? state.editing.mcpServers.slice() : [];
-        }
-
-        // ---------- actions ----------
-
-        async function refresh(preferredSessionId) {
-          try {
-            var st = await call("get-state", preferredSessionId ? { sessionId: preferredSessionId } : {});
-            state.experts = st.experts || [];
-            state.activeExpert = st.activeExpert || null;
-            state.activeExplicit = !!st.activeExplicit;
-            state.projects = st.projects || [];
-            state.sessions = st.sessions || [];
-            state.sessionBindings = st.sessionBindings || {};
-            state.focusedSessionId = st.focusedSessionId || null;
-            state.skillRoots = st.skillRoots || [];
-            state.librarySkills = st.librarySkills || [];
-            state.mcpServers = st.mcpServers || [];
-            state.customSkills = st.customSkills || [];
-            state.customMcpServers = st.customMcpServers || [];
-            if (preferredSessionId) {
-              state.sessionId = preferredSessionId;
-            } else if (!state.sessionId || (state.sessions || []).every(function (s) { return s.sessionId !== state.sessionId; })) {
-              state.sessionId = state.focusedSessionId || (state.sessions[0] && state.sessions[0].sessionId) || null;
-            }
-            state.activeSessionId = state.sessionId;
-            renderAll();
-            if (state.editing) {
-              renderEditorChecklists();
-              renderEditorProjects();
-              renderEditorSessions();
-            }
-            return true;
-          } catch (err) {
-            toast("加载失败：" + (err && err.message ? err.message : err), "error");
-            return false;
-          }
-        }
-
-        function renderAll() {
-          renderSession();
-          renderExperts();
-          renderSkillLibrary();
-        }
-
-        async function useExpert(ex) {
-          if (!state.sessionId) { toast("没有可用的会话", "error"); return; }
-          try {
-            await call("use-expert", { sessionId: state.sessionId, expertId: ex.id });
-            toast("已为当前会话激活专家：" + ex.name, "ok");
-            await refresh(state.sessionId);
-          } catch (err) {
-            toast("设置专家失败：" + (err && err.message ? err.message : err), "error");
-          }
-        }
-
-        async function clearActiveExpert() {
-          if (!state.sessionId) return;
-          try {
-            await call("clear-expert", { sessionId: state.sessionId });
-            toast("已关闭当前会话专家", "ok");
-            await refresh(state.sessionId);
-          } catch (err) {
-            toast("关闭失败：" + (err && err.message ? err.message : err), "error");
-          }
-        }
-
-        async function doRemoveExpert(ex) {
-          state.pendingDeleteId = null;
-          try {
-            var res = await call("delete-expert", { expertId: ex.id });
-            toast(res.kind === "builtin" ? "已隐藏内置专家：" + ex.name : "已删除：" + ex.name, "ok");
-            await refresh(state.sessionId);
-          } catch (err) {
-            toast("删除失败：" + (err && err.message ? err.message : err), "error");
-            renderExperts();
-          }
-        }
-
-        function renderCustomHints() {
-          var cs = state.customSkills || [];
-          var cm = state.customMcpServers || [];
-          el("custom-skills-hint").textContent = "检测到的自定义 Skill：" + (cs.length ? cs.join("、") : "无");
-          el("custom-mcp-hint").textContent = "检测到的自定义 MCP：" + (cm.length ? cm.join("、") : "无");
-        }
-
-        function startEdit(ex) {
-          var copy = ex
-            ? {
-                id: ex.id,
-                name: ex.name,
-                description: ex.description,
-                persona: ex.persona,
-                rules: (ex.rules || []).slice(),
-                skills: (ex.skills || []).slice(),
-                mcpServers: (ex.mcpServers || []).slice(),
-                mcpTools: (ex.mcpTools || []).slice(),
-                allowAllSkills: !!ex.allowAllSkills,
-                allowAllMcp: !!ex.allowAllMcp,
-                restrictCustomOnly: ex.restrictCustomOnly !== false,
-                projectPaths: (ex.projectPaths || []).slice(),
-                boundSessionIds: (ex.boundSessionIds || []).slice(),
-                builtin: !!ex.builtin,
-              }
-            : {
-                id: "",
-                name: "",
-                description: "",
-                persona: "",
-                rules: [],
-                skills: [],
-                mcpServers: [],
-                mcpTools: [],
-                allowAllSkills: false,
-                allowAllMcp: false,
-                restrictCustomOnly: true,
-                projectPaths: [],
-                boundSessionIds: [],
-                builtin: false,
-              };
-          state.editing = copy;
-          el("editor-wrap").classList.remove("hidden");
-          el("editor-title").textContent = ex ? (ex.builtin ? "复制内置专家为新专家" : "编辑专家") : "新建专家";
-          el("editor-id-hint").textContent = ex
-            ? (ex.builtin ? "原 ID：" + ex.id + "（另存为新 ID）" : "ID：" + ex.id)
-            : "ID 留空将根据名称自动生成";
-          el("ed-name").value = copy.name || "";
-          el("ed-id").value = ex && !ex.builtin ? copy.id : "";
-          el("ed-id").disabled = !!(ex && !ex.builtin);
-          el("ed-desc").value = copy.description || "";
-          el("ed-persona").value = copy.persona || "";
-          el("ed-rules").value = (copy.rules || []).join("\n");
-          el("ed-allow-all-skills").checked = !!copy.allowAllSkills;
-          el("ed-allow-all-mcp").checked = !!copy.allowAllMcp;
-          el("ed-restrict-custom-only").checked = copy.restrictCustomOnly !== false;
-          var known = unique(
-            (state.librarySkills || []).map(function (s) { return s.name; })
-              .concat((state.experts || []).flatMap(function (e2) { return e2.skills || []; }))
-          );
-          el("ed-skills-extra").value = (copy.skills || []).filter(function (s) { return known.indexOf(s) === -1 && s !== "*"; }).join(", ");
-          var knownMcp = unique((state.mcpServers || []).concat(state.customMcpServers || []));
-          el("ed-mcp-extra").value = (copy.mcpServers || []).filter(function (s) { return knownMcp.indexOf(s) === -1 && s !== "*"; }).join(", ");
-          el("ed-project-input").value = "";
-          renderEditorChecklists();
-          renderEditorProjects();
-          renderEditorSessions();
-          renderCustomHints();
-          el("editor-wrap").scrollIntoView({ behavior: "smooth", block: "start" });
-        }
-
-        function cancelEdit() {
-          state.editing = null;
-          el("editor-wrap").classList.add("hidden");
-        }
-
-        function renderEditorProjects() {
-          var wrap = el("ed-projects");
-          if (!wrap) return;
-          wrap.innerHTML = "";
-          var selected = (state.editing && state.editing.projectPaths) || [];
-          var projects = state.projects || [];
-          // 已绑定的路径 + ZCode 已知项目，都提供复选框
-          var knownPaths = [];
-          var seen = {};
-          function addPath(pathText, label) {
-            var key = String(pathText || "").toLowerCase();
-            if (!key || seen[key]) return;
-            seen[key] = true;
-            knownPaths.push({ path: pathText, label: label || pathText });
-          }
-          selected.forEach(function (p) { addPath(p, p); });
-          projects.forEach(function (p) {
-            addPath(p.rootPath, (p.name ? p.name + " — " : "") + p.rootPath);
-          });
-          if (knownPaths.length === 0) {
-            wrap.innerHTML = '<span class="muted" style="font-size:var(--font-xs)">暂无已知项目；可在下方输入项目文件夹路径后点击「添加项目文件夹」</span>';
-            return;
-          }
-          knownPaths.forEach(function (item) {
-            var label = document.createElement("label");
-            var input = document.createElement("input");
-            input.type = "checkbox";
-            input.dataset.group = "project-path";
-            input.value = item.path;
-            input.checked = selected.some(function (p) {
-              return String(p).toLowerCase() === String(item.path).toLowerCase();
-            });
-            var text = document.createElement("span");
-            text.className = "session-title";
-            text.textContent = item.label;
-            text.title = item.path;
-            label.appendChild(input);
-            label.appendChild(text);
-            wrap.appendChild(label);
-          });
-        }
-
-        function readCheckedProjectPaths() {
-          var out = [];
-          var wrap = el("ed-projects");
-          if (wrap) {
-            var inputs = wrap.querySelectorAll('input[type="checkbox"][data-group="project-path"]');
-            inputs.forEach(function (i) { if (i.checked) out.push(i.value); });
-          }
-          return out;
-        }
-
-        function addProjectPath() {
-          var input = el("ed-project-input");
-          var pathText = input.value.trim();
-          if (!pathText) { toast("请输入项目文件夹路径", "error"); return; }
+        function requireEmptyEditor() {
           if (!state.editing) return;
-          var paths = unique(readCheckedProjectPaths());
-          var exists = paths.some(function (p) { return String(p).toLowerCase() === pathText.toLowerCase(); });
-          if (!exists) paths.push(pathText);
-          state.editing.projectPaths = paths;
-          input.value = "";
-          renderEditorProjects();
+          el('editor-wrap').scrollIntoView({ block: 'center' });
+          throw new Error('请先保存、保留或放弃正在编辑的草稿');
         }
-
-        function renderEditorSessions() {
-          var wrap = el("ed-sessions");
-          wrap.innerHTML = "";
-          var selected = (state.editing && state.editing.boundSessionIds) || [];
-          var sessions = state.sessions || [];
-          if (sessions.length === 0) {
-            wrap.innerHTML = '<span class="muted" style="font-size:var(--font-xs)">暂无可选会话；保存后仍可在专家列表卡片上查看绑定会话</span>';
-            return;
-          }
-          sessions.forEach(function (s) {
-            var label = document.createElement("label");
-            var input = document.createElement("input");
-            input.type = "checkbox";
-            input.dataset.group = "bound-session";
-            input.value = s.sessionId;
-            input.checked = selected.indexOf(s.sessionId) !== -1;
-            var text = document.createElement("span");
-            text.className = "session-title";
-            text.textContent = (s.focused ? "● " : "") + sessionLabel(s) + (s.isDraft ? "（草稿）" : "");
-            label.appendChild(input);
-            label.appendChild(text);
-            wrap.appendChild(label);
+        function startEdit(ex, mode = 'edit', review = '') {
+          requireEmptyEditor();
+          const existing = ex && mode === 'edit';
+          const copied = mode === 'copy';
+          const x = ex || {};
+          showDraft({
+            id: copied ? 'expert-' + keyForDraft().slice(0, 10) : x.id || '',
+            name: copied ? x.name + ' · 副本' : x.name || '', description: x.description || '',
+            persona: x.persona || '', rulesText: (x.rules || []).join('\n'), color: x.color || 'blue',
+            skills: [...(x.skills || [])].filter(v => v !== '*'), mcpServers: [...(x.mcpServers || [])].filter(v => v !== '*'),
+            mcpTools: [...(x.mcpTools || [])], tasks: JSON.parse(JSON.stringify(x.tasks || [])),
+            allowAllSkills: !!x.allowAllSkills || !!x.skills?.includes('*'),
+            allowAllMcp: !!x.allowAllMcp || !!x.mcpServers?.includes('*'), restrictCustomOnly: x.restrictCustomOnly !== false,
+            projectPaths: existing ? [...x.projectPaths] : [], boundSessionIds: existing ? [...x.boundSessionIds] : [],
+            baseBindings: { ...state.bindingValues }, editingId: existing ? x.id : '', expectedRevision: existing ? x.updatedAt : '',
+            review: copied ? '复制不会继承绑定和私人记忆。请核对副本权限。' : review,
           });
         }
+        function showDraft(draft, key = keyForDraft(), revision = 0) {
+          state.editing = draft;
+          draftKey = key;
+          draftRevision = revision;
+          dirty = false;
+          el('editor-wrap').classList.remove('hidden');
+          el('editor-title').textContent = draft.editingId ? '编辑专家' : '新建专家';
+          el('draft-status').textContent = revision ? '已恢复本地草稿' : '';
+          el('ed-id').disabled = !!draft.editingId;
+          for (const [k, id] of Object.entries(inputs)) {
+            const input = el(id);
+            if (input.type === 'checkbox') input.checked = !!draft[k];
+            else input.value = draft[k] || '';
+          }
+          el('review-info').textContent = draft.review || '';
+          el('review-check').hidden = !draft.review;
+          el('review-confirm').checked = false;
+          el('leave').hidden = true;
+          el('tool-group').open = !!draft.review;
+          el('task-group').open = false;
+          el('binding-group').open = false;
+          renderChoices();
+          renderTasks();
+          renderDrafts();
+          el('editor-wrap').scrollIntoView({ block: 'start' });
+          el('ed-name').focus();
+        }
+        function writeDraft() {
+          const key = draftKey;
+          const num = changeNumber;
+          const draft = JSON.parse(JSON.stringify(state.editing));
+          draftQueue = draftQueue.catch(() => {}).then(async () => {
+            if (key !== draftKey || !state.editing || num !== changeNumber) return;
+            const result = await call('write-draft', { key, revision: draftRevision, draft });
+            if (key !== draftKey) return;
+            draftRevision = result.revision;
+            if (num === changeNumber) {
+              dirty = false;
+              el('draft-status').textContent = '草稿已保留在本机';
+            }
+          });
+          draftQueue.catch(err => {
+            if (key === draftKey && state.editing) el('draft-status').textContent = err.message;
+          });
+          return draftQueue;
+        }
+        function changed() {
+          if (!state.editing) return;
+          el('review-confirm').checked = false;
+          el('draft-status').textContent = '保存草稿中…';
+          changeNumber++;
+          dirty = true;
+          writeDraft();
+        }
+        for (const [k, id] of Object.entries(inputs)) {
+          const input = el(id);
+          input.oninput = () => {
+            if (!state.editing) return;
+            state.editing[k] = input.type === 'checkbox' ? input.checked : input.value;
+            if (input.type === 'checkbox') renderChoices();
+            changed();
+          };
+        }
+        function checklist(root, key, values, label = x => x, disabled = false) {
+          const d = state.editing;
+          root.replaceChildren();
+          for (const value of distinct([...d[key], ...values])) {
+            const row = node('label');
+            const input = node('input');
+            input.type = 'checkbox';
+            input.value = value;
+            input.checked = d[key].includes(value);
+            input.disabled = disabled;
+            input.onchange = () => {
+              d[key] = input.checked ? [...d[key], value] : d[key].filter(x => x !== value);
+              changed();
+            };
+            row.append(input, node('span', label(value)));
+            root.append(row);
+          }
+        }
+        const serverToken = name => name.replace(/[^A-Za-z0-9_-]/g, '_').replace(/_+/g, '_').toLowerCase();
+        function renderChoices() {
+          const d = state.editing;
+          const knownSkills = distinct([...state.customSkills, ...state.librarySkills.map(x => x.name)]);
+          checklist(el('ed-skills'), 'skills', knownSkills, s => knownSkills.includes(s) ? s : s + '（待核对）', d.allowAllSkills);
+          el('ed-skills-extra').disabled = d.allowAllSkills;
+          const projects = new Map(state.projects.map(x => [x.rootPath, x.name]));
+          checklist(el('ed-projects'), 'projectPaths', projects.keys(), p => projects.get(p) ? `${projects.get(p)} · ${p}` : p);
+          for (const [sid, value] of Object.entries(state.bindingValues)) {
+            if (Object.hasOwn(d.baseBindings, sid)) continue;
+            d.baseBindings[sid] = value;
+            if (value && value === d.editingId && !d.boundSessionIds.includes(sid)) d.boundSessionIds.push(sid);
+          }
+          checklist(el('ed-sessions'), 'boundSessionIds', state.sessions.map(s => s.sessionId), sid => {
+            const prev = d.baseBindings[sid];
+            return sessionLabelById(sid) + (prev && prev !== d.editingId ? `（原指定：${prev}）` : '');
+          });
+          renderMcp();
+        }
+        function renderMcp() {
+          const root = el('ed-mcp');
+          const d = state.editing;
+          root.replaceChildren();
+          el('ed-tools-extra').disabled = el('ed-mcp-extra').disabled = d.allowAllMcp;
+          el('policy-hint').textContent = d.allowAllMcp ? '全局允许全部 MCP，保存时清空单项和整台授权。' : '';
+          if (d.allowAllMcp) return;
+          const sources = new Map(state.sources.map(x => [x.name, x.source === 'user' ? '用户' : '工作区']));
+          const groups = new Map();
+          for (const name of distinct([...sources.keys(), ...d.mcpServers])) {
+            const key = serverToken(name);
+            if (!groups.has(key)) groups.set(key, { names: [], tools: [] });
+            groups.get(key).names.push(name);
+          }
+          for (const tool of distinct([...state.knownTools, ...d.mcpTools])) {
+            const key = [...groups.keys()].find(k => tool.toLowerCase().startsWith(`mcp__${k}__`)) ||
+              tool.match(/^mcp__(.+?)__.+$/)?.[1]?.toLowerCase() || '未知';
+            if (!groups.has(key)) groups.set(key, { names: [], tools: [] });
+            groups.get(key).tools.push(tool);
+          }
+          for (const [key, { names, tools }] of groups) {
+            const row = node('div', '', 'list-row');
+            const header = node('div', '', 'row');
+            const whole = names.some(n => d.mcpServers.includes(n));
+            const single = tools.filter(t => d.mcpTools.includes(t));
+            const title = names.join(' / ') || key;
+            const source = sources.get(names[0]) || '来源待核对';
+            const select = node('select');
+            select.setAttribute('aria-label', title + ' 授权范围');
+            select.add(option('未单独授权', 'none'));
+            if (names.length === 1 || whole) select.add(option('整台服务', 'all'));
+            select.add(option('仅指定工具', 'some'));
+            select.value = whole ? 'all' : single.length ? 'some' : 'none';
+            header.append(node('b', title), node('small', source, 'muted'), node('span', '', 'spacer'), select);
+            const list = node('div');
+            row.append(header, list);
+            if (names.length > 1) row.append(note('名称归一化后冲突，请核对服务身份；有歧义的调用会被拒绝。'));
+            const summary = note('');
+            row.append(summary);
+            function draw() {
+              list.replaceChildren();
+              summary.textContent = '';
+              if (select.value === 'all') {
+                summary.textContent = tools.some(x => d.mcpTools.includes(x)) ? '旧配置同时含单项授权，当前实际为整台。改为「仅指定工具」后按勾选生效。' : '整台服务（含以后新增的工具）';
+              } else if (select.value === 'some') {
+                if (!tools.length) list.append(note('暂无已知工具，请在下方填写完整 ID。'));
+                for (const tool of tools) {
+                  const label = node('label');
+                  const input = node('input');
+                  input.type = 'checkbox';
+                  input.checked = d.mcpTools.includes(tool);
+                  input.onchange = () => {
+                    d.mcpTools = input.checked ? [...d.mcpTools, tool] : d.mcpTools.filter(x => x !== tool);
+                    changed();
+                  };
+                  label.append(input, node('span', tool + (state.knownTools.includes(tool) ? '' : '（待核对）'), 'mono'));
+                  list.append(label);
+                }
+              } else if (tools.length) summary.textContent = `${tools.length} 项已知工具，选择「仅指定工具」后勾选`;
+            }
+            select.onchange = () => {
+              d.mcpServers = d.mcpServers.filter(n => !names.includes(n));
+              if (select.value === 'all') d.mcpServers.push(names[0]);
+              if (select.value !== 'some') d.mcpTools = d.mcpTools.filter(t => !tools.includes(t));
+              draw();
+              changed();
+            };
+            draw();
+            root.append(row);
+          }
+        }
+        function addProjectPath() {
+          const d = state.editing;
+          const path = el('ed-project-input').value.trim();
+          if (!path) return;
+          d.projectPaths = distinct([...d.projectPaths, path]);
+          d.extraProject = el('ed-project-input').value = '';
+          renderChoices();
+          changed();
+        }
+        function currentDefinition(d) {
+          return {
+            name: d.name.trim(), id: d.id.trim(), description: d.description.trim(), persona: d.persona,
+            color: d.color, rules: lines(d.rulesText), tasks: d.tasks, allowAllMcp: d.allowAllMcp,
+            restrictCustomOnly: d.restrictCustomOnly, allowAllSkills: d.allowAllSkills,
+            skills: distinct([...d.skills, ...splitList(d.extraSkills)]),
+            mcpServers: d.allowAllMcp ? [] : distinct([...d.mcpServers, ...splitList(d.extraServers)]),
+            mcpTools: d.allowAllMcp ? [] : distinct([...d.mcpTools, ...splitList(d.extraTools)]),
+            projectPaths: d.projectPaths,
+          };
+        }
+        async function closeEditor(remove, saved = false) {
+          await draftQueue.catch(() => {});
+          if (remove && draftRevision) {
+            try { await call('write-draft', { key: draftKey, revision: draftRevision, draft: null }); }
+            catch (err) {
+              if (!saved) throw err;
+              toast('专家已保存，但草稿未移除：' + err.message, 'error');
+            }
+          }
+          state.editing = null;
+          el('editor-wrap').classList.add('hidden');
+          await refresh(state.sessionId);
+        }
+        async function saveExpert() {
+          const d = state.editing;
+          if (!d || state.saving) return;
+          if (!d.name.trim()) throw new Error('请填写名称');
+          if (d.review && !el('review-confirm').checked) throw new Error('请先复核授权范围并勾选确认');
+          if (d.extraProject?.trim()) throw new Error('请先添加项目文件夹，或清空路径框');
+          const changes = [];
+          for (const [sessionId, previous] of Object.entries(d.baseBindings)) {
+            const bind = d.boundSessionIds.includes(sessionId);
+            if (bind !== (!!d.editingId && previous === d.editingId)) changes.push({ sessionId, previous, bind });
+          }
+          state.saving = true;
+          el('editor-wrap').inert = true;
+          try {
+            const res = await call('save-expert', { expert: currentDefinition(d), editingId: d.editingId, expectedRevision: d.expectedRevision, changes });
+            toast('已保存专家：' + res.expert.name, 'ok');
+            await closeEditor(true, true);
+          } finally { state.saving = false; el('editor-wrap').inert = false; }
+        }
+        action(el('btn-add-project-path'), addProjectPath);
+        el('ed-project-input').onkeydown = ev => { if (ev.key === 'Enter' && !ev.isComposing) addProjectPath(); };
+        action(el('btn-save-expert'), saveExpert);
+        action(el('btn-keep'), async () => { if (dirty || !draftRevision) await writeDraft(); await closeEditor(false); });
+        action(el('btn-cancel-edit'), () => { el('leave').hidden = false; });
+        action(el('stay'), () => { el('leave').hidden = true; });
+        action(el('discard'), () => closeEditor(true));
+        action(el('btn-save-as'), async () => {
+          const copy = currentDefinition(state.editing);
+          await draftQueue.catch(() => {});
+          state.editing = null;
+          startEdit(copy, 'copy');
+          changed();
+        });
 
-        function collectChecked(group) {
-          var out = [];
-          var inputs = el("editor-wrap").querySelectorAll('input[type="checkbox"][data-group="' + group + '"]');
-          inputs.forEach(function (i) { if (i.checked) out.push(i.value); });
-          return out;
+        // 快捷任务编辑只修改草稿；预览由宿主使用当前已保存版本生成。
+        function renderTasks() {
+          const box = el('task-editor');
+          box.replaceChildren();
+          const tasks = state.editing.tasks;
+          tasks.forEach((task, index) => {
+            const section = node('details', '', 'list-row');
+            section.open = !task.name;
+            const summary = node('summary', task.name || '新任务');
+            section.append(summary);
+            function edit(key, label, value, parse, rows) {
+              const input = field(section, label, value, rows);
+              input.oninput = () => {
+                task[key] = parse ? parse(input.value) : input.value;
+                if (key === 'name') summary.textContent = task.name || '未命名任务';
+                changed();
+              };
+            }
+            edit('name', '任务名称', task.name);
+            edit('id', '任务 ID（用于 /expert-run）', task.id);
+            edit('description', '用途', task.description, null, 2);
+            edit('parameters', '参数名（逗号分隔，必填项加 *，如：产品*, 版本）',
+              task.parameters.map(p => p.name + (p.required ? '*' : '')).join(', '),
+              str => splitList(str).map(x => ({ name: x.replace(/\*$/, '').trim(), required: x.endsWith('*') })));
+            edit('steps', '步骤（每行一步）', task.steps.join('\n'), lines, 4);
+            edit('output', '输出格式', task.output, null, 2);
+            edit('skills', '依赖 Skill（逗号分隔）', task.skills.join(', '), splitList);
+            edit('mcpTools', '依赖 MCP 工具完整 ID（每行一个）', task.mcpTools.join('\n'), lines, 2);
+            const actions = node('div', '', 'toolbar');
+            function move(to) {
+              tasks.splice(index, 1);
+              if (to !== null) tasks.splice(to, 0, task);
+              renderTasks();
+              changed();
+            }
+            if (index) actions.append(button('上移', () => move(index - 1)));
+            if (index < tasks.length - 1) actions.append(button('下移', () => move(index + 1)));
+            actions.append(button('从草稿移除', () => move(null), 'sm danger'));
+            section.append(actions);
+            box.append(section);
+          });
+        }
+        action(el('btn-add-task'), () => {
+          state.editing.tasks.push({ id: 'task-' + keyForDraft().slice(0, 6), name: '', description: '', parameters: [], steps: [], output: '', skills: [], mcpTools: [] });
+          renderTasks();
+          changed();
+          el('task-editor').lastElementChild.querySelector('input').focus();
+        });
+
+        function closeOperation() {
+          el('operation').replaceChildren();
+          el('operation').hidden = true;
+        }
+        function operation(title) {
+          const root = el('operation');
+          root.hidden = false;
+          const bar = node('div', '', 'row');
+          bar.append(node('b', title), node('span', '', 'spacer'), button('关闭', closeOperation));
+          const body = node('div');
+          root.replaceChildren(bar, body);
+          root.scrollIntoView({ block: 'nearest' });
+          return body;
+        }
+        function copyButton(label, input) {
+          return button(label, async () => {
+            try {
+              await navigator.clipboard.writeText(input.value);
+              toast('已复制，请在目标会话中核对后发送', 'ok');
+            } catch {
+              input.focus(); input.select();
+              toast('当前面板不允许直接复制，已选中文本，请手动复制');
+            }
+          });
+        }
+        function taskPreview(task) {
+          const target = sessionTarget();
+          const updatedAt = state.activeExpert.updatedAt;
+          const box = operation(task.name);
+          box.append(note('目标：' + sessionLabelById(target.sessionId) + ' · ' + state.activeExpert.name));
+          if (task.description) box.append(note(task.description));
+          const output = node('div');
+          const params = task.parameters.map(p => {
+            const input = field(box, p.name + (p.required ? ' *' : ''), '');
+            input.oninput = () => output.replaceChildren();
+            return [p.name, input];
+          });
+          const bar = node('div', '', 'toolbar');
+          bar.append(button('检查并预览', async () => {
+            const values = Object.fromEntries(params.map(([key, input]) => [key, input.value]));
+            const data = await call('preview-task', { ...target, taskId: task.id, updatedAt, values });
+            if (params.some(([k, input]) => input.value !== values[k])) return;
+            output.replaceChildren();
+            const text = field(output, '任务预览（不自动提交）', data.text, 6);
+            text.readOnly = true;
+            const command = field(output, '发送前会再次检查专家和任务版本', data.command, 3);
+            command.readOnly = true;
+            output.append(copyButton('复制任务命令', command));
+          }, 'primary'));
+          box.append(bar, output);
         }
 
-        async function saveExpert() {
-          var name = el("ed-name").value.trim();
-          if (!name) { toast("名称不能为空", "error"); return; }
-          var editing = state.editing || {};
-          var id = el("ed-id").value.trim() || editing.id || "";
-          var skills = unique(
-            collectChecked("skill").concat(splitList(el("ed-skills-extra").value))
-              .filter(function (s) { return s && s !== "*"; })
-          );
-          var mcpServers = unique(
-            collectChecked("mcp").concat(splitList(el("ed-mcp-extra").value))
-              .filter(function (s) { return s && s !== "*"; })
-          );
-          var expert = {
-            id: id || undefined,
-            name: name,
-            description: el("ed-desc").value.trim(),
-            persona: el("ed-persona").value,
-            rules: el("ed-rules").value.split(/\r?\n/).map(function (s) { return s.trim(); }).filter(Boolean),
-            skills: skills,
-            mcpServers: mcpServers,
-            mcpTools: editing.mcpTools || [],
-            allowAllSkills: el("ed-allow-all-skills").checked,
-            allowAllMcp: el("ed-allow-all-mcp").checked,
-            restrictCustomOnly: el("ed-restrict-custom-only").checked,
-            projectPaths: unique(collectChecked("project-path")),
-            boundSessionIds: collectChecked("bound-session"),
-          };
-          try {
-            var res = await call("save-expert", { expert: expert });
-            toast("已保存专家：" + (res.expert ? res.expert.name : name), "ok");
-            state.editing = null;
-            el("editor-wrap").classList.add("hidden");
-            await refresh(state.sessionId);
-          } catch (err) {
-            toast("保存失败：" + (err && err.message ? err.message : err), "error");
+        function memoryRow(box, target, original, candidate = '') {
+          const row = node('div', '', 'list-row');
+          const text = field(row, original ? '记忆内容' : candidate ? '待确认的候选' : '添加记忆', original?.text || candidate, 2);
+          text.maxLength = 1000;
+          const scope = node('select');
+          scope.setAttribute('aria-label', '记忆范围');
+          scope.add(option('仅当前项目', 'project'));
+          scope.add(option('本专家跨项目', 'expert'));
+          scope.value = original?.scope || 'project';
+          const status = node('label');
+          const enabled = node('input');
+          enabled.type = 'checkbox';
+          enabled.checked = original?.enabled ?? true;
+          status.append(enabled, node('span', '启用'));
+          const bar = node('div', '', 'toolbar');
+          const save = button(original ? '保存修改' : '确认添加', async () => {
+            const memory = { ...original, text: text.value.trim(), scope: scope.value, enabled: enabled.checked };
+            if (!original && [...box.querySelectorAll('textarea')].some(other => other !== text && other.value.trim() === memory.text)) {
+              throw new Error('已有相同内容，请核对后保留一条');
+            }
+            const { item } = await call('save-memory', { ...target, memory });
+            if (!row.isConnected) return;
+            if (candidate) {
+              row.replaceChildren(note('已添加：' + item.text));
+            } else {
+              const updated = memoryRow(box, target, item);
+              if (original) row.replaceWith(updated);
+              else text.value = '';
+            }
+            toast('记忆已保存，下一轮生效', 'ok');
+          }, 'sm primary');
+          bar.append(scope, status, save);
+          if (original) {
+            const del = button('删除', async () => {
+              if (del.textContent === '删除') { del.textContent = '确认删除'; return; }
+              await call('remove-memory', { ...target, id: original.id, updatedAt: original.updatedAt });
+              row.remove();
+            }, 'sm danger');
+            bar.append(del);
           }
+          if (candidate) bar.append(button('忽略', () => row.remove()));
+          row.append(bar);
+          box.append(row);
+          return row;
+        }
+        action(el('btn-memories'), async () => {
+          const target = sessionTarget();
+          const box = operation('记忆 · ' + state.activeExpert.name);
+          const { items, limits } = await call('memories', target);
+          box.append(note(`项目：${target.projectPath || '未知，无法保存项目记忆'}\n优先使用项目记忆，最多注入 ${limits.maxContextItems} 条、${limits.maxContextChars} 字符；修改下轮生效。`));
+          box.append(button('从会话提取记忆', () => beginCapture('memory')));
+          memoryRow(box, target);
+          for (const item of items) memoryRow(box, target, item);
+        });
+
+        // 会话提炼只生成候选。检查目标、草稿和请求标记后，才允许用户逐项确认。
+        function dependencyReport(expert) {
+          const lines = [];
+          const knownSkills = [...state.customSkills, ...state.librarySkills.map(x => x.name)];
+          for (const [k, label, inventory] of [['skills','Skill',knownSkills], ['mcpServers','MCP 服务',state.customMcpServers], ['mcpTools','MCP 工具',state.knownTools]]) {
+            for (const name of distinct([...expert[k], ...expert.tasks.flatMap(t => t[k] || [])])) {
+              const found = inventory.includes(name);
+              const status = found ? (k === 'mcpTools' ? '已观察，待验证' : '已发现') : '本地未发现，待验证';
+              lines.push(`${label} · ${status}：${name}`);
+            }
+          }
+          return lines.join('\n');
+        }
+        function openCandidate(expert, source) {
+          requireEmptyEditor();
+          const review = [source, '仅预览，不自动启用、绑定或安装依赖。全局放行已关闭，请核对长期规则和工具权限。', dependencyReport(expert)].filter(Boolean).join('\n');
+          startEdit(expert, 'candidate', review);
+          closeOperation();
+        }
+        async function beginCapture(kind) {
+          const memory = kind === 'memory';
+          if (!memory) requireEmptyEditor();
+          const target = sessionTarget();
+          const box = operation(memory ? '从会话提取记忆' : '从会话生成专家');
+          const live = () => box.isConnected && JSON.stringify(target) === JSON.stringify(sessionTarget());
+          box.append(note('目标：' + sessionLabelById(target.sessionId) + (memory ? ' → ' + state.activeExpert.name : '')));
+          box.append(note('自动提炼需向宿主申请会话读写权限。确认后会向当前会话发送下方指令，留下聊天记录并可能消耗模型额度。关闭面板仅停止回收，不撤回消息。'));
+          const { prompt } = await call('capture-prompt', { kind });
+          if (!live()) return;
+          const preview = field(box, '提炼指令（自动模式另附请求标记）', prompt, 5);
+          preview.readOnly = true;
+          const status = note('');
+          const bar = node('div', '', 'toolbar');
+          const auto = button('确认授权并提炼', async () => {
+            if (!live()) return;
+            if (!memory) requireEmptyEditor();
+            auto.disabled = true;
+            status.textContent = '正在核对授权与目标会话…';
+            try {
+              const request = await call('start-capture', { ...target, kind, confirmed: true });
+              status.textContent = request.message;
+              if (request.manual || !live()) return;
+              while (live()) {
+                await new Promise(resolve => setTimeout(resolve, 1600));
+                if (!live()) return;
+                const next = await call('poll-capture', { sessionId: target.sessionId, token: request.token });
+                if (!live()) return;
+                status.textContent = next.message || '';
+                if (next.pending) continue;
+                if (next.result) {
+                  if (state.editing && !memory) {
+                    input.value = JSON.stringify({ expert: { ...next.result.expert, id: undefined } });
+                    status.textContent = '候选已填入下方。请先处理当前草稿，再点「解析候选」。';
+                  } else accept(next.result);
+                }
+                break;
+              }
+            } catch (error) { status.textContent = error.message + '。未自动重发，可手工提炼。'; }
+          }, 'primary');
+          auto.disabled = state.focusedSessionId !== target.sessionId;
+          if (auto.disabled) status.textContent = '自动提炼仅对聚焦会话可用，请切回该会话并刷新。';
+          bar.append(auto, copyButton('复制指令', preview));
+          box.append(bar, status, note(`无需插件会话授权：在目标会话中提交 /expert-capture${memory ? ' memory' : ''} 后粘贴返回的 JSON。`));
+          const input = field(box, '手工提炼结果', '', 3);
+          const results = node('div');
+          function accept(data) {
+            if (!live()) return;
+            if (!memory) return openCandidate(data.expert, '来自本次会话，检查是否混入临时要求或客户信息。');
+            results.replaceChildren(note(data.memories.length ? '逐条确认后才会写入。' : '没有可用的长期偏好。'));
+            for (const text of data.memories) memoryRow(results, target, null, text);
+          }
+          box.append(button('解析候选', async () => accept(await call('parse-candidate', { kind, text: input.value }))), results);
+        }
+        action(el('btn-capture'), () => beginCapture('expert'));
+        action(el('btn-import'), () => {
+          requireEmptyEditor();
+          const box = operation('导入专家');
+          box.append(note('选择 .expert.json 或粘贴内容（最多 256 KiB）。只创建待确认的副本，不覆盖原专家。'));
+          const file = node('input');
+          file.type = 'file';
+          file.accept = '.json,application/json';
+          file.setAttribute('aria-label', '选择专家包');
+          box.append(file);
+          const input = field(box, '专家包 JSON', '', 7);
+          file.onchange = async () => {
+            const source = file.files?.[0];
+            if (!source) return;
+            input.value = '';
+            if (source.size > 256 * 1024) return toast('文件超过 256 KiB', 'error');
+            try { input.value = await source.text(); } catch { toast('无法读取文件，请粘贴 JSON', 'error'); }
+          };
+          box.append(button('检查并预览', async () => {
+            const result = await call('import-package', { text: input.value });
+            if (box.isConnected) openCandidate(result.expert, '来自分享包。请检查提示词、任务与依赖。');
+          }, 'primary'));
+        });
+        async function share(ex) {
+          const box = operation('导出 · ' + ex.name);
+          const { text } = await call('export-package', { expertId: ex.id });
+          if (!box.isConnected) return;
+          box.append(note('不含私人记忆、项目与会话绑定或连接配置；不传递全局放行。自由文本请自行检查客户信息和凭据。不自动上传。'));
+          const preview = field(box, ex.id + '.expert.json', text, 10);
+          preview.readOnly = true;
+          const bar = node('div', '', 'toolbar');
+          bar.append(button('下载专家包', () => {
+            const url = URL.createObjectURL(new Blob([text], { type: 'application/json' }));
+            const link = node('a');
+            link.href = url;
+            link.download = ex.id + '.expert.json';
+            box.append(link);
+            link.click();
+            link.remove();
+            setTimeout(() => URL.revokeObjectURL(url), 30000);
+          }, 'primary'), copyButton('复制 JSON', preview));
+          box.append(bar, note('若宿主不支持下载，可复制 JSON 手动保存。'));
         }
 
         async function bindRoot() {
@@ -1067,37 +1276,32 @@
           }
         }
 
-        // ---------- wiring ----------
-
-        el("btn-refresh").addEventListener("click", function () { refresh(state.sessionId); });
-        el("btn-new").addEventListener("click", function () { startEdit(null); });
-        el("btn-clear").addEventListener("click", clearActiveExpert);
-        el("btn-save-expert").addEventListener("click", saveExpert);
-        el("btn-cancel-edit").addEventListener("click", cancelEdit);
-        el("btn-bind-root").addEventListener("click", bindRoot);
-        el("btn-add-project-path").addEventListener("click", addProjectPath);
-        el("ed-project-input").addEventListener("keydown", function (ev) {
-          if (ev.key === "Enter") { ev.preventDefault(); addProjectPath(); }
+        // 事件绑定
+        action(el('btn-refresh'), () => refresh(state.sessionId));
+        action(el('btn-refresh-skills'), () => refresh(state.sessionId));
+        action(el('btn-new'), () => startEdit());
+        action(el('btn-auto'), () => changeMode('follow-project'));
+        action(el('btn-clear'), () => changeMode('clear-expert'));
+        action(el('btn-bind-root'), bindRoot);
+        el('session-select').onchange = async ev => {
+          const id = ev.target.value;
+          ev.target.value = state.sessionId || '';
+          if (id) await refresh(id);
+        };
+        el('filter').oninput = renderExperts;
+        el('filter').onkeydown = ev => {
+          if (ev.isComposing) return;
+          const first = el('expert-list').querySelector('.pick:not(:disabled)');
+          if (ev.key === 'ArrowDown') first?.focus();
+          if (ev.key === 'Enter' && el('expert-list').querySelectorAll('.pick').length === 1) first?.click();
+        };
+        for (const key of ['favorites','recent']) action(el(key), () => {
+          filter = filter === key ? '' : key;
+          for (const k of ['favorites','recent']) el(k).setAttribute('aria-pressed', String(filter === k));
+          renderExperts();
         });
-        el("btn-refresh-skills").addEventListener("click", async function () {
-          if (await refresh(state.sessionId)) toast("已刷新 Skill 库", "ok");
-        });
-        el("session-select").addEventListener("change", function (ev) {
-          state.sessionId = ev.target.value || null;
-          refresh(state.sessionId);
-        });
-        el("expert-list").addEventListener("click", function (ev) {
-          var target = ev.target && ev.target.closest ? ev.target.closest("[data-session-id]") : null;
-          if (!target) return;
-          var sid = target.getAttribute("data-session-id");
-          if (!sid) return;
-          state.sessionId = sid;
-          refresh(sid);
-        });
-
-        refresh(null).catch(function (err) {
-          toast("初始化失败：" + (err && err.message ? err.message : err), "error");
-        });
+        window.addEventListener('focus', () => { if (!state.switching) refresh(state.sessionId); });
+        refresh().then(ok => { if (ok && state.quick) el('filter').focus(); });
 
         // let the host know the page is ready (for auto-sizing)
         if (window.zcode && typeof window.zcode.notifyIntrinsicHeight === "function") {
