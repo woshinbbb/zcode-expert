@@ -4,6 +4,8 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { setImmediate } from "node:timers/promises";
+import { execFileSync } from "node:child_process";
+import { fileURLToPath } from "node:url";
 
 // 先隔离整个测试进程，再加载扩展（包括所有间接依赖）。空 .git 截断工作区配置的向上查找。
 const root = fs.mkdtempSync(path.join(os.tmpdir(), "expert-extension-"));
@@ -413,6 +415,72 @@ test("旧版副本首次修改前可恢复，原始明确关闭和指定覆盖�
   const restored = await host(t, copy);
   assert.equal((await restored.state(A)).activeExpert.name, "旧版");
   assert.equal((await restored.state(B)).mode, "off");
+});
+
+test("快选批量应用、状态栏、跨窗口冲突、成员记忆与同名任务独立", async t => {
+  const h = await host(t);
+  const a = await h.save(analyst);
+  const b = await h.save({ ...analyst, id: "other", name: "第二位", projectPaths: [] });
+  const args = { sessionId: A, previous: JSON.stringify(""), expertIds: [b.id, a.id] };
+  const apply = input => h.call("set-session-experts", input, "expert-picker");
+  await apply(args);
+  assert.match(h.chips.get(A).text, /专家组.*2 位/);
+  const state = await h.state(A);
+  assert.equal(state.activeExpert, null);
+  assert.equal(state.mode, "team");
+  assert.deepEqual(state.teamIds, [b.id, a.id]);
+  assert.deepEqual(state.loadedIds, []);
+  assert.deepEqual(state.sessionBindings, { [a.id]: [A], [b.id]: [A] });
+  assert.equal((await h.state(B)).mode, "auto");
+  await assert.rejects(apply(args), /绑定已变化/);
+  const next = { ...args, previous: JSON.stringify(state.bindingValues[A]), expertIds: [a.id] };
+  h.focus(B);
+  await assert.rejects(apply(next), /焦点/);
+  h.focus(A);
+  const forMember = expertId => ({ ...selected(state), expertId });
+  await assert.rejects(h.call("memories", forMember("")), /已切换/);
+  await assert.rejects(h.call("memories", forMember("guide")), /已切换/);
+  await h.call("save-memory", { ...forMember(a.id), memory: { text: "甲的偏好" } });
+  assert.deepEqual((await h.call("memories", forMember(b.id))).items, []);
+  assert.equal((await h.call("memories", forMember(a.id))).items.length, 1);
+  const mentions = h.command("expert-task", A);
+  assert.deepEqual(mentions.map(item => item.id), ["other:weekly", "analyst:weekly"]);
+  const preview = { ...forMember(b.id), updatedAt: b.updatedAt, taskId: "weekly", values: { 项目: "示例" } };
+  assert.match((await h.call("preview-task", preview)).command, /"\$expert":"other"/);
+  await apply(next);
+  assert.equal((await h.state(A)).activeExpert.id, a.id);
+  await assert.rejects(h.call("preview-task", preview), /已切换/);
+});
+
+test("面板展示的加载顺序、工具策略与真实 Hook 运行记录一致", async t => {
+  const h = await host(t);
+  const a = await h.save(analyst);
+  const b = await h.save({ id: "writer", name: "文案助手", mcpTools: [review] });
+  await h.call("set-session-experts", { sessionId: A, previous: JSON.stringify(""), expertIds: [a.id, b.id] });
+  const script = fileURLToPath(new URL("../scripts/expert-hook.mjs", import.meta.url));
+  function hook(event, fields) {
+    const text = execFileSync(process.execPath, [script, event], {
+      cwd: child, encoding: "utf8", timeout: 5000,
+      input: JSON.stringify({ cwd: child, session_id: A, ...fields }),
+    });
+    return text && JSON.parse(text).hookSpecificOutput.additionalContext;
+  }
+  const directory = hook("user-prompt", { prompt: "请先润色，再核对口径" });
+  const token = /args 填 "([a-f0-9-]+) 专家ID"/.exec(directory)?.[1];
+  assert.ok(token);
+  for (const id of [b.id, a.id]) {
+    const input = { tool_name: "Skill", tool_input: { skill: "zcode-expert:expert-load", args: `${token} ${id}` } };
+    assert.equal(hook("pre-tool", input), "");
+    assert.match(hook("post-tool", input), /本轮已加载/);
+  }
+  const quick = await h.call("get-state", {}, "expert-picker");
+  assert.deepEqual(quick.teamIds, [a.id, b.id]);
+  assert.deepEqual(quick.loadedIds, [b.id, a.id]);
+  assert.ok(quick.activePolicy.includes(review));
+  assert.ok(!quick.activePolicy.includes(query));
+  assert.deepEqual((await h.state(B)).loadedIds, []);
+  hook("user-prompt", { prompt: "普通问题" });
+  assert.deepEqual((await h.state(A)).loadedIds, []);
 });
 
 test("快选仅读取聚焦会话，不带管理列表", async t => {

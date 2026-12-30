@@ -1,10 +1,10 @@
 {
   "name": "zcode-expert",
-  "version": "0.5.0-rc.1",
-  "description": "按会话切换专家或跟随项目，管理人设、规则、Skill 和 MCP 工具授权，支持独立记忆、快捷任务、会话提炼及导入导出。",
+  "version": "0.6.0-rc.1",
+  "description": "同一会话绑定多位专家，按问题加载或手动点名。支持独立记忆、工具授权、快捷任务、提炼及分享。",
   "description_i18n": {
-    "zh-CN": "按会话切换专家或跟随项目，管理人设、规则、Skill 和 MCP 工具授权，支持独立记忆、快捷任务、会话提炼及导入导出。",
-    "en-US": "Switch experts per session or follow project defaults. Manage personas, rules, Skill and MCP tool permissions, scoped memories, quick tasks, conversation capture, and sharing."
+    "zh-CN": "同一会话绑定多位专家，按问题加载或手动点名。支持独立记忆、工具授权、快捷任务、提炼及分享。",
+    "en-US": "Bind multiple experts per session and load them on demand or by name. Includes scoped memories, tool permissions, quick tasks, capture, and sharing."
   },
   "author": {
     "name": "local"

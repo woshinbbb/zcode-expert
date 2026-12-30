@@ -47,6 +47,11 @@ function fixture(t) {
     const response = JSON.parse(result.stdout);
     assert.deepEqual(Object.keys(response), ["hookSpecificOutput"]);
     const out = response.hookSpecificOutput;
+    if (mode === "post-tool") {
+      assert.deepEqual(out, { hookEventName: "PostToolUse", additionalContext: out.additionalContext });
+      assert.ok(out.additionalContext);
+      return out.additionalContext;
+    }
     if (mode === "pre-tool") {
       assert.deepEqual(out, { hookEventName: "PreToolUse", permissionDecision: "deny", permissionDecisionReason: out.permissionDecisionReason });
       assert.ok(out.permissionDecisionReason);
@@ -65,8 +70,101 @@ function fixture(t) {
     start: (source, extra) => invoke("session-start", { source, ...extra }),
     ask: (prompt = "正常提问", extra) => invoke("user-prompt", { prompt, ...extra }),
     pre: (tool_name, extra) => invoke("pre-tool", { tool_name, ...extra }),
+    post: (tool_name, extra) => invoke("post-tool", { tool_name, ...extra }),
   };
 }
+
+const loader = (directory, id) => {
+  const token = /args 填 "([a-f0-9-]+) 专家ID"/.exec(directory)?.[1];
+  assert.ok(token, directory);
+  return { tool_input: { skill: "zcode-expert:expert-load", args: `${token} ${id}` } };
+};
+
+test("专家组只注入简介，成功加载后才有主专家权限；追加、重复与跨轮均隔离", t => {
+  const f = fixture(t);
+  f.expert("a", { description: "负责汇总", restrictCustomOnly: false, mcpTools: [query], skills: ["summary"] });
+  f.expert("b", { description: "负责复核", restrictCustomOnly: false, mcpTools: [review], skills: ["check"] });
+  saveMemory(f.data, "a", f.cwd, { text: "甲的项目偏好" });
+  saveMemory(f.data, "b", f.cwd, { text: "乙的项目偏好" });
+  saveMemory(f.data, "b", f.other, { text: "其他项目偏好" });
+  assert.match(f.ask(expanded("team", "a,b,a")), /已绑定 2 位/);
+  for (const prompt of [f.start("resume"), f.ask("一加一是多少？"), f.ask("/expert-list")]) {
+    assert.match(prompt, /负责汇总[\s\S]*负责复核/);
+    assert.doesNotMatch(prompt, /人设-|规则-|项目偏好|mcp__pts__/);
+  }
+  const turn = f.ask("先汇总，再检查结果");
+  const a = loader(turn, "a"), b = loader(turn, "b");
+  assert.match(f.pre(query), /尚未加载/);
+  assert.equal(f.pre("Skill", a), "");
+  assert.match(f.pre(query), /尚未加载/);
+  assert.match(f.post("Skill", { ...a, tool_response: { isError: true } }), /未加载/);
+  assert.match(f.pre(query), /尚未加载/);
+  const first = f.post("Skill", a);
+  assert.match(first, /主专家[\s\S]*人设-a[\s\S]*甲的项目偏好/);
+  assert.doesNotMatch(first, /人设-b|乙的项目偏好/);
+  assert.equal(f.pre(query), "");
+  assert.match(f.pre(review), /未授权/);
+  assert.equal(f.pre("Skill", b), "");
+  const second = f.post("Skill", b);
+  assert.match(second, /补充专家[\s\S]*人设-b[\s\S]*乙的项目偏好/);
+  assert.doesNotMatch(second, /甲的项目偏好|其他项目偏好|mcp__pts__review/);
+  assert.doesNotMatch(f.post("Skill", a), /人设-|偏好/);
+  assert.equal(f.pre(query), "");
+  assert.match(f.pre(review), /未授权/);
+  assert.equal(f.pre("Skill", { tool_input: { skill: "summary" } }), "");
+  assert.match(f.pre("Skill", { tool_input: { skill: "check" } }), /未授权/);
+  const next = f.ask("只复核即可");
+  assert.doesNotMatch(next, /人设-|偏好/);
+  assert.match(f.post("Skill", a), /未加载/);
+  assert.match(f.pre("Skill", a), /轮次/);
+  assert.match(f.pre(query), /尚未加载/);
+  assert.match(f.post("Skill", loader(next, "b")), /主专家[\s\S]*人设-b/);
+  assert.equal(f.pre(review), "");
+  assert.match(f.pre(query), /未授权/);
+  const runs = path.join(f.data, "runs");
+  for (const file of fs.readdirSync(runs)) assert.doesNotMatch(fs.readFileSync(path.join(runs, file), "utf8"), /偏好|人设-|只复核/);
+});
+
+test("点名校验全部成员，未绑定、跨会话、过期及普通 Skill 均不能加载", t => {
+  const f = fixture(t);
+  for (const id of ["a", "b", "c"]) f.expert(id, { restrictCustomOnly: false });
+  assert.equal(f.ask("示例：\n/expert-team a,b"), "");
+  const directory = f.ask("/expert-team a,b");
+  assert.match(f.pre("Skill", loader(directory, "c")), /已绑定/);
+  assert.match(f.pre("Skill", { ...loader(directory, "a"), session_id: "other" }), /已绑定/);
+  assert.equal(f.post("Skill", { tool_input: { skill: "other:expert-load", args: "a" } }), "");
+  assert.match(f.ask("/expert-team a,missing"), /未更改/);
+  assert.match(f.ask("/expert-ask a,c 问题"), /点名失败/);
+  assert.doesNotMatch(f.ask("/expert-ask a,c 问题"), /人设-/);
+  const result = f.ask(expanded("ask", "b,a 比较方案"));
+  assert.match(result, /主专家[\s\S]*人设-b[\s\S]*补充专家[\s\S]*人设-a[\s\S]*比较方案/);
+  assert.doesNotMatch(f.ask("普通提问"), /人设-/);
+  assert.match(f.ask("/expert-ask a 单独问"), /人设-a/);
+  saveMemory(f.data, "a", f.cwd, { text: "新偏好" });
+  assert.match(f.pre(query), /下一轮/);
+  const current = f.ask();
+  f.expert("b", { allowAllMcp: true });
+  assert.match(f.pre("Skill", loader(current, "b")), /下一轮/);
+  assert.match(f.ask("/expert-off"), /撤销/);
+  assert.equal(f.pre(review), "");
+  assert.match(f.ask("/expert-use a"), /人设-a/);
+  assert.match(f.pre("Skill", loader(current, "a")), /已绑定/);
+});
+
+test("多专家同名任务不猜测，预检通过后只加载指定成员", t => {
+  const f = fixture(t);
+  const task = { id: "weekly", name: "周报", steps: ["整理数据"] };
+  f.expert("a", { tasks: [task], updatedAt: "v1" });
+  f.expert("b", { tasks: [task, { ...task, id: "daily" }], updatedAt: "v2" });
+  f.ask("/expert-team a,b");
+  assert.match(f.ask("/expert-run weekly"), /同名任务/);
+  assert.match(f.ask('/expert-run weekly {"$expert":"c"}'), /未执行/);
+  assert.match(f.ask('/expert-run weekly {"$expert":"b","$revision":"v1"}'), /版本已变化/);
+  const output = f.ask('/expert-run weekly {"$expert":"b","$revision":"v2"}');
+  assert.match(output, /人设-b[\s\S]*整理数据/);
+  assert.doesNotMatch(output, /人设-a/);
+  assert.match(f.ask("/expert-run daily"), /人设-b[\s\S]*整理数据/);
+});
 
 test("启动、恢复、清空、压缩均完整注入；切换、实际编辑和适用记忆只重发一次", (t) => {
   const f = fixture(t);

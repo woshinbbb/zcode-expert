@@ -18,7 +18,8 @@ export function preferences(root) {
 
 export function rememberChoice(root, id) {
   const pref = preferences(root);
-  pref.recent = [id, ...pref.recent.filter(x => x !== id)].slice(0, 8);
+  const ids = Array.isArray(id) ? id : [id];
+  pref.recent = [...new Set([...ids, ...pref.recent])].slice(0, 8);
   writeJsonAtomic(path.join(root, 'picker.json'), pref);
 }
 

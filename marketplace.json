@@ -1,18 +1,18 @@
 {
   "name": "zcode-expert-marketplace",
-  "description": "ZCode 专家插件市场：为每个会话绑定唯一专家（人设 + 规则 + Skill + MCP）",
+  "description": "ZCode 专家插件市场：会话多专家绑定与按需加载",
   "plugins": [
     {
       "name": "zcode-expert",
       "source": ".",
-      "version": "0.5.0-rc.1",
-      "description": "按会话切换专家或跟随项目，管理人设、规则、Skill 和 MCP 工具授权，支持独立记忆、快捷任务、会话提炼及导入导出。",
+      "version": "0.6.0-rc.1",
+      "description": "同一会话绑定多位专家，按问题加载或手动点名。支持独立记忆、工具授权、快捷任务、提炼及分享。",
       "displayName": "专家",
       "displayName_i18n": {
         "zh-CN": "专家"
       },
       "description_i18n": {
-        "zh-CN": "按会话切换专家或跟随项目，管理人设、规则、Skill 和 MCP 工具授权，支持独立记忆、快捷任务、会话提炼及导入导出。"
+        "zh-CN": "同一会话绑定多位专家，按问题加载或手动点名。支持独立记忆、工具授权、快捷任务、提炼及分享。"
       }
     }
   ]

@@ -4,14 +4,20 @@ import path from 'node:path';
 import { randomUUID } from 'node:crypto';
 import {
   builtinExpertIds, followProject, listExperts, readSessionState, safeSessionId,
-  saveUserExpert, setSessionExpert, slugify, writeJsonAtomic,
+  saveUserExpert, sessionSelection, setSessionExperts, slugify, withFileRollback,
 } from './expert-store.mjs';
 import { parseMcpToolName } from "./expert-policy.mjs";
 import { sanitizeMcpNamePart } from './expert-sources.mjs';
 
+// 旧草稿的单选、关闭和跟随项目值保持不变；团队顺序也是冲突检查的一部分。
+function readBinding(root, sid) {
+  const { ids, mode } = sessionSelection(readSessionState(root, sid));
+  const value = mode === 'team' ? JSON.stringify(ids) : ids[0] || (mode === 'off' ? null : '');
+  return { ids, value };
+}
+
 export function bindingValue(root, sid) {
-  const state = readSessionState(root, sid);
-  return state.expertId || (state.explicit || Object.hasOwn(state, 'expertId') ? null : '');
+  return readBinding(root, sid).value;
 }
 
 function checkPolicy(raw, old) {
@@ -30,15 +36,23 @@ function checkPolicy(raw, old) {
   }
 }
 
-function validateChanges(dataRoot, changes) {
+function validateChanges(dataRoot, changes, id) {
+  if (!Array.isArray(changes)) throw new Error('会话变更无效，请刷新后重试');
   const seen = new Set();
-  for (const { sessionId, previous, bind } of changes) {
+  const updates = [];
+  for (const change of changes) {
+    const { sessionId, previous, bind } = change || {};
     if (!sessionId || safeSessionId(sessionId) !== sessionId || typeof bind !== 'boolean' || seen.has(sessionId)) {
       throw new Error('会话变更无效，请刷新后重试');
     }
     seen.add(sessionId);
-    if (bindingValue(dataRoot, sessionId) !== previous) throw new Error(`会话 ${sessionId} 的绑定已变化，请刷新后核对`);
+    const { ids, value } = readBinding(dataRoot, sessionId);
+    if (value !== previous) throw new Error(`会话 ${sessionId} 的绑定已变化，请刷新后核对`);
+    if (!bind && !ids.includes(id)) throw new Error('不能移除其他专家的绑定');
+    if (bind && ids.includes(id)) continue;
+    updates.push({ sessionId, previous, members: bind ? [...ids, id] : ids.filter(member => member !== id) });
   }
+  return updates;
 }
 
 export function commitEdit(pluginRoot, dataRoot, { expert, editingId = '', expectedRevision, changes = [] }) {
@@ -53,32 +67,17 @@ export function commitEdit(pluginRoot, dataRoot, { expert, editingId = '', expec
     throw new Error('专家已被删除或在其他窗口修改。请保留草稿另存，或放弃后重新打开');
   }
   checkPolicy(expert, old);
-  validateChanges(dataRoot, changes);
-  for (const change of changes) {
-    if (!change.bind && change.previous !== id) throw new Error('不能移除其他专家的绑定');
-  }
-  // 先验证全部变更再写；某个会话写入失败时，恢复已写入的文件。
-  const originals = new Map();
-  function record(file) {
-    if (fs.existsSync(file)) {
-      const content = JSON.parse(fs.readFileSync(file, 'utf8'));
-      originals.set(file, content);
-    } else originals.set(file, null);
-  }
-  record(target);
-  const saved = saveUserExpert(dataRoot, { ...expert, id });
-  try {
-    for (const { sessionId, bind } of changes) {
-      record(path.join(dataRoot, 'sessions', `${sessionId}.json`));
-      if (bind) setSessionExpert(pluginRoot, dataRoot, sessionId, id);
-      else followProject(dataRoot, sessionId);
+  const updates = validateChanges(dataRoot, changes, id);
+  return withFileRollback(change => {
+    const saved = change(target, () => saveUserExpert(dataRoot, { ...expert, id }));
+    for (const { sessionId, previous, members } of updates) {
+      change(path.join(dataRoot, 'sessions', `${sessionId}.json`), () => {
+        // 前面可能已经写了多个会话，落盘前再次核对该会话的完整快照。
+        if (bindingValue(dataRoot, sessionId) !== previous) throw new Error(`会话 ${sessionId} 的绑定已变化，请刷新后核对`);
+        if (members.length) setSessionExperts(pluginRoot, dataRoot, sessionId, members);
+        else followProject(dataRoot, sessionId);
+      });
     }
     return saved;
-  } catch (error) {
-    for (const [file, value] of originals) {
-      if (value === null) fs.rmSync(file, { force: true });
-      else writeJsonAtomic(file, value);
-    }
-    throw error;
-  }
+  });
 }

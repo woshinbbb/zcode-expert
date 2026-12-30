@@ -246,6 +246,12 @@
       .chooser .pick:hover, .chooser .picked { background:var(--accent-bg); }
       .chooser .pick small { display:block; font-size:12px; color:var(--sub); margin-top:3px; }
       .chooser .pick:disabled { opacity:1; }
+      .team-check { flex:none; margin:0 2px; width:16px; height:16px; accent-color:var(--accent); cursor:pointer; }
+      .team-check:disabled { cursor:default; }
+      .team-check:focus-visible { outline:2px solid var(--accent); outline-offset:2px; }
+      #team-controls { position:sticky; top:0; z-index:1; align-items:center; background:var(--bg); padding:5px 0; }
+      #team-selection { flex:1 1 120px; min-width:0; margin:0; max-height:4.5em; overflow:auto; }
+      #operation-member { margin:8px 0; }
       .group { margin-top:12px; }
       .group > summary, details > summary { cursor:pointer; font-weight:600; padding:5px 0; }
       .group { border-top:1px solid var(--border); padding-top:6px; }
@@ -284,7 +290,16 @@
           <strong id="active-expert-line"></strong><span class="spacer"></span>
           <button class="sm" id="btn-auto">跟随项目</button><button class="sm" id="btn-clear">关闭专家</button>
         </div>
+        <div id="team-loaded" class="panel-note"></div>
+        <div id="team-missing" class="panel-note danger-text"></div>
         <details id="policy"><summary class="muted">当前工具权限</summary><div id="policy-text" class="panel-note"></div></details>
+        <div id="operation-member" class="manage" hidden>
+          <div class="session-bar">
+            <label class="session-label" for="operation-expert">操作对象</label>
+            <select id="operation-expert" class="session-select" aria-describedby="operation-hint"></select>
+          </div>
+          <div id="operation-hint" class="panel-note"></div>
+        </div>
         <div id="shortcuts" class="toolbar"></div>
         <div class="row manage">
           <button class="sm" id="btn-memories">管理记忆</button>
@@ -350,7 +365,7 @@
           </div>
         </div>
         <div class="field">
-          <span>绑定会话（可多选，勾选会替换原专家，取消勾选将恢复跟随项目）</span>
+          <span>绑定会话（勾选会追加此专家，取消只移除此专家；移除最后一位后恢复跟随项目。项目默认不算显式绑定。）</span>
           <div class="editor-sessions" id="ed-sessions"></div>
         </div>
 
@@ -366,6 +381,11 @@
       <div class="toolbar">
         <input id="filter" type="search" placeholder="搜索专家名称、简介或 ID" aria-label="搜索专家">
         <button id="favorites" aria-pressed="false">收藏</button><button id="recent" aria-pressed="false">最近</button>
+      </div>
+      <div id="team-controls" class="toolbar" hidden>
+        <div id="team-selection" class="panel-note" role="status"></div>
+        <button id="btn-reset-team" class="sm" disabled>还原</button>
+        <button id="btn-apply-team" class="sm primary" disabled>应用勾选</button>
       </div>
       <div id="expert-list"></div>
       <details class="group manage"><summary>Skill 库</summary>
@@ -391,6 +411,7 @@
         var state = {
           experts: [],
           activeExpert: null,
+          teamIds: [], loadedIds: [], missingIds: [],
           activeExplicit: false,
           activeSessionId: null,
           sessions: [],
@@ -518,8 +539,72 @@
           container.append(wrap);
           return input;
         }
-        function sessionTarget() {
-          return { sessionId: state.sessionId, projectPath: state.projectPath, expertId: state.activeExpert?.id || '' };
+        // 显式绑定、待应用的勾选和管理操作对象彼此独立，都不决定本轮加载结果。
+        let checkedIds = [], memberId = '';
+        const expertById = id => state.experts.find(ex => ex.id === id);
+        const expertName = id => expertById(id)?.name || id;
+        function bindingIds(value) {
+          if (!value) return [];
+          if (value.startsWith('[')) {
+            try {
+              const ids = JSON.parse(value);
+              if (Array.isArray(ids)) return ids;
+            } catch { /* 兼容旧版单个 ID */ }
+          }
+          return [value];
+        }
+        function hasBinding(value, expertId) {
+          return !!expertId && bindingIds(value).includes(expertId);
+        }
+        function boundIds() {
+          if (!state.sessionId) return [];
+          if (state.mode === 'team') return state.teamIds;
+          if (state.mode !== 'manual') return [];
+          return bindingIds(state.bindingValues[state.sessionId] || state.activeExpert?.id);
+        }
+        function availableIds() {
+          return boundIds().filter(id => !state.missingIds.includes(id) && expertById(id));
+        }
+        function bindingKey() {
+          return JSON.stringify([state.sessionId, state.projectPath, state.mode, state.bindingValues[state.sessionId], availableIds()]);
+        }
+        function canTarget() {
+          return !!state.sessionId && (!state.quick || state.sessionId === state.focusedSessionId);
+        }
+        function selectionChanged() {
+          return JSON.stringify(checkedIds) !== JSON.stringify(availableIds());
+        }
+        function renderTeamControls() {
+          const changed = selectionChanged();
+          const count = checkedIds.length;
+          const names = checkedIds.map(expertName).join('、');
+          el('team-controls').hidden = !state.experts.length;
+          const summary = el('team-selection');
+          summary.textContent = !canTarget() ? '请先选择目标会话' : !changed ? '勾选多位按需加载，点击名称直接单选。'
+            : count ? `待应用：${names}` : '请勾选专家，或使用「关闭专家」。';
+          el('btn-apply-team').textContent = count ? `应用勾选 (${count})` : '应用勾选';
+          el('btn-apply-team').disabled = !canTarget() || refreshing || state.switching || !count || (!changed && count === boundIds().length);
+          el('btn-reset-team').disabled = !changed || state.switching;
+        }
+        function operationExpert() {
+          if (state.mode !== 'team') return state.activeExpert;
+          return !state.quick && memberId && availableIds().includes(memberId) ? expertById(memberId) : null;
+        }
+        function sessionTarget(allowUnbound = false) {
+          if (!canTarget()) throw new Error('请先选择目标会话');
+          const expert = operationExpert();
+          if (!expert && (!allowUnbound || state.mode === 'team')) throw new Error('请先选择操作对象');
+          return { sessionId: state.sessionId, projectPath: state.projectPath, expertId: expert?.id || '' };
+        }
+        function renderActions() {
+          const team = state.mode === 'team';
+          const expert = operationExpert();
+          const tasks = expert?.tasks || [];
+          el('operation-hint').textContent = '仅用于记忆、提炼和快捷任务，不会加载专家或改变工具权限。' +
+            (expert && !tasks.length ? '此专家暂无快捷任务。' : '');
+          el('btn-memories').disabled = !canTarget() || !expert;
+          el('btn-capture').disabled = !canTarget() || (team && !expert);
+          el('shortcuts').replaceChildren(...tasks.map(t => button(t.name, () => taskPreview(t))));
         }
         function renderSession() {
           const sel = el('session-select');
@@ -533,27 +618,46 @@
           sel.value = state.sessionId || '';
           sel.disabled = state.quick || !state.sessions.length;
           const active = state.activeExpert;
+          const team = state.mode === 'team' && !!state.sessionId;
           const origin = { auto: '跟随项目', manual: '已指定', off: '已关闭' }[state.mode];
-          el('active-expert-line').textContent = origin + (active ? ' · ' + active.name : state.mode === 'auto' ? ' · 无' : '');
-          const def = state.experts.find(x => x.id === state.projectDefaultExpertId);
+          const ids = boundIds();
+          const available = availableIds();
+          const missing = ids.filter(id => !available.includes(id));
+          el('active-expert-line').textContent = !canTarget() ? (state.quick ? '请先聚焦一个会话' : '请选择会话')
+            : team ? '已绑定：' + (ids.map(expertName).join('、') || '无')
+            : origin + (active ? ' · ' + active.name : state.mode === 'auto' ? ' · 无' : '');
+          el('team-loaded').textContent = team ? '本轮已加载：' + (state.loadedIds.length
+            ? state.loadedIds.map((id, i) => expertName(id) + (i === 0 ? '（负责工具）' : '')).join('、')
+            : '无，将根据问题按需加载。') : '';
+          el('team-missing').textContent = missing.length ? '失效成员：' + missing.join('、') + '。应用勾选时将移除。' : '';
+          const def = expertById(state.projectDefaultExpertId);
           el('btn-auto').textContent = '跟随项目' + (def && state.mode !== 'auto' ? ' · ' + def.name : '');
-          el('btn-auto').disabled = !state.sessionId || state.mode === 'auto';
-          el('btn-clear').disabled = !state.sessionId || state.mode === 'off';
-          el('policy').hidden = !active;
-          el('policy-text').textContent = state.activePolicy;
-          el('btn-memories').disabled = !active;
-          el('btn-capture').disabled = !state.sessionId;
-          el('shortcuts').replaceChildren(...(active?.tasks || []).map(t => button(t.name, () => taskPreview(t))));
+          el('btn-auto').disabled = !canTarget() || state.mode === 'auto';
+          el('btn-clear').disabled = !canTarget() || state.mode === 'off';
+          el('policy').hidden = !state.activePolicy || !(active || (team && state.loadedIds.length));
+          el('policy-text').textContent = state.activePolicy || '';
+          el('operation-member').hidden = state.quick || !team;
+          const target = el('operation-expert');
+          target.replaceChildren(option(available.length ? '请选择一位已绑定的专家' : '暂无可用成员', ''));
+          if (team && !state.quick) {
+            for (const id of available) target.add(option(`${expertName(id)} · ${id}`, id));
+          }
+          target.value = memberId;
+          target.disabled = !team || !available.length || !!missing.length || state.quick;
+          renderActions();
           document.body.classList.toggle('quick', state.quick);
           el('title').textContent = state.quick ? '切换专家' : '专家';
         }
 
         let filter = '';
         function renderExperts() {
+          renderTeamControls();
           const list = el('expert-list');
+          const focusKey = document.activeElement?.dataset?.pickerFocus;
+          let restoreFocus;
           list.replaceChildren();
           const query = el('filter').value.toLowerCase().trim();
-          const items = state.experts.filter(ex => [ex.name, ex.id, ex.description].some(s => s.toLowerCase().includes(query)));
+          const items = state.experts.filter(ex => [ex.name, ex.id, ex.description].some(s => (s || '').toLowerCase().includes(query)));
           const seen = new Set();
           const groups = filter ? [filter] : ['favorites', 'recent', 'all'];
           for (const group of groups) {
@@ -565,19 +669,39 @@
             for (const ex of fresh) {
               seen.add(ex.id);
               const selected = ex.id === state.activeExpert?.id;
+              const bound = state.mode === 'team' && state.teamIds.includes(ex.id);
               const starred = state.favorites.includes(ex.id);
               const row = node('div', '', 'chooser');
+              const check = node('input', undefined, 'team-check');
+              check.type = 'checkbox';
+              check.value = ex.id;
+              check.title = `勾选 ${ex.name} · ${ex.id}`;
+              check.setAttribute('aria-label', check.title);
+              check.checked = checkedIds.includes(ex.id);
+              check.disabled = !canTarget() || state.missingIds.includes(ex.id);
+              check.onchange = () => {
+                if (state.switching || !check.isConnected) { check.checked = checkedIds.includes(ex.id); return; }
+                checkedIds = checkedIds.filter(id => id !== ex.id);
+                if (check.checked) checkedIds.push(ex.id);
+                renderTeamControls();
+              };
               const star = button(starred ? '★' : '☆', async () => {
                 Object.assign(state, await call('favorite', { expertId: ex.id, enabled: !starred }));
                 renderExperts();
               }, starred ? 'starred' : 'sm');
               star.title = (starred ? '取消收藏 ' : '收藏 ') + ex.name;
               star.setAttribute('aria-label', star.title);
-              const pick = button('', () => changeMode('use-expert', ex.id), 'pick' + (selected ? ' picked' : ''));
-              pick.append(node('b', ex.name + (selected ? ' · 当前' : '')), node('small', ex.id + (ex.description ? ' · ' + ex.description : '')));
-              pick.title = '为目标会话指定此专家';
-              pick.disabled = !state.sessionId || (selected && state.mode === 'manual');
-              row.append(pick, star);
+              const pick = button('', () => changeMode('use-expert', ex.id), 'pick' + (selected || bound ? ' picked' : ''));
+              const status = selected ? '当前' : !bound ? '' : state.loadedIds[0] === ex.id ? '已加载 · 负责工具'
+                : state.loadedIds.includes(ex.id) ? '已加载' : '已绑定';
+              pick.append(node('b', ex.name + (status ? ' · ' + status : '')), node('small', ex.id + (ex.description ? ' · ' + ex.description : '')));
+              pick.title = '仅使用此专家，替换会话原有绑定';
+              pick.disabled = check.disabled || (selected && state.mode === 'manual');
+              [check, pick, star].forEach((control, index) => {
+                control.dataset.pickerFocus = `${index}:${ex.id}`;
+                if (control.dataset.pickerFocus === focusKey) restoreFocus = control;
+              });
+              row.append(check, pick, star);
               if (state.quick) { list.append(row); continue; }
               const card = node('section', '', 'card');
               const bar = node('div', '', 'toolbar');
@@ -594,14 +718,18 @@
                 ex.boundSessionIds.forEach(id => details.append(button(sessionLabelById(id), () => refresh(id))));
                 card.append(details);
               }
-              const set = button(selected && state.mode === 'manual' ? '已指定' : '设为当前', () => pick.click(), 'sm primary');
+              const set = button(selected && state.mode === 'manual' ? '已指定' : state.mode === 'team' ? '仅用此专家' : '设为当前', () => pick.click(), 'sm primary');
               set.disabled = pick.disabled;
               bar.append(set);
               if (!ex.builtin) bar.append(button('编辑', () => startEdit(ex)));
               bar.append(button('复制', () => startEdit(ex, 'copy')), button('导出', () => share(ex)));
               bar.append(button(ex.builtin ? '隐藏' : '删除', () => {
-                const impact = `涉及 ${ex.boundSessionIds.length} 个已指定会话（将关闭）及 ${ex.projectPaths.length} 个项目（重新匹配）。`;
-                bar.replaceChildren(note(impact + (ex.builtin ? '内置文件不变。' : '同时删除该专家所有项目的记忆。')),
+                const teams = ex.boundSessionIds.filter(id => bindingIds(state.bindingValues[id]).length > 1).length;
+                const singles = ex.boundSessionIds.length - teams;
+                const impact = (teams ? `${teams} 个多选会话将移除此专家，保留其他成员。` : '') +
+                  (singles ? `${singles} 个单选会话将关闭专家。` : '') +
+                  (ex.projectPaths.length ? `${ex.projectPaths.length} 个项目将重新匹配。` : '');
+                bar.replaceChildren(note(impact + (ex.builtin ? '内置文件不变。' : '将删除此专家在所有项目中的记忆。')),
                   button('确认' + (ex.builtin ? '隐藏' : '删除'), async () => {
                     if (state.editing?.editingId === ex.id) throw new Error('请先处理正在编辑的草稿');
                     await call('delete-expert', { expertId: ex.id, expectedRevision: ex.updatedAt });
@@ -612,18 +740,38 @@
               list.append(card);
             }
           }
-          if (!seen.size) list.append(note(query ? '没有匹配的专家' : '这里还没有专家'));
+          if (!seen.size) {
+            list.append(note(!state.experts.length ? (state.quick ? '暂无专家，请在管理页新建或导入。' : '暂无专家，请新建或导入。')
+              : query ? '没有匹配的专家' : filter === 'favorites' ? '还没有收藏专家' : '暂无最近使用的专家'));
+          }
+          if (focusKey) (restoreFocus && !restoreFocus.disabled ? restoreFocus : el('filter')).focus({ preventScroll: true });
         }
 
-        let refreshId = 0;
+        let refreshId = 0, refreshing = false;
         async function refresh(id) {
           const request = ++refreshId;
-          const before = JSON.stringify(sessionTarget());
+          refreshing = true;
+          el('btn-apply-team').disabled = true;
           try {
-            const st = await call('get-state', id ? { sessionId: id } : {});
+            const st = await call('get-state', id && !state.quick ? { sessionId: id } : {});
             if (request !== refreshId) return false;
-            Object.assign(state, st, { sessionId: st.activeSessionId });
-            if (before !== JSON.stringify(sessionTarget())) closeOperation();
+            const before = bindingKey();
+            const pending = selectionChanged();
+            const previous = operationExpert();
+            const wasFocused = state.focusedSessionId === state.sessionId;
+            const sessionId = st.sessions.some(s => s.sessionId === st.activeSessionId) ? st.activeSessionId : null;
+            Object.assign(state, { teamIds: [], loadedIds: [], missingIds: [] }, st, { sessionId });
+            if (!sessionId) state.activeExpert = null;
+            // 同一绑定的普通刷新保留勾选顺序；焦点或版本变化时不能把旧选择套在新绑定上。
+            const rebound = before !== bindingKey();
+            if (rebound || checkedIds.some(id => !expertById(id) || state.missingIds.includes(id))) {
+              checkedIds = availableIds();
+              if (pending && !state.switching) toast('会话、绑定或可用专家已变化，请重新勾选。');
+            }
+            if (rebound || !operationExpert()) memberId = '';
+            const current = operationExpert();
+            if (rebound || previous?.id !== current?.id || previous?.updatedAt !== current?.updatedAt ||
+                wasFocused !== (state.focusedSessionId === state.sessionId)) closeOperation();
             renderSession();
             renderExperts();
             if (!st.quick) {
@@ -632,16 +780,41 @@
               if (state.editing) renderChoices();
             }
             return true;
-          } catch (err) { toast('刷新失败：' + err.message, 'error'); return false; }
+          } catch (err) {
+            if (request === refreshId) toast('刷新失败：' + err.message, 'error');
+            return false;
+          } finally {
+            if (request === refreshId) {
+              refreshing = false;
+              renderTeamControls();
+            }
+          }
         }
         async function changeMode(name, expertId) {
-          if (!state.sessionId || state.switching) return;
+          if (!canTarget() || state.switching) return;
+          if (refreshing) throw new Error('正在刷新目标会话，请稍后重试');
           const sessionId = state.sessionId;
+          const args = { sessionId };
+          if (name === 'set-session-experts') {
+            if (!checkedIds.length || el('btn-apply-team').disabled) return;
+            args.expertIds = [...checkedIds];
+            args.previous = JSON.stringify(state.bindingValues[sessionId] ?? null);
+          } else if (expertId) args.expertId = expertId;
           state.switching = true;
+          renderTeamControls();
           try {
-            await call(name, { sessionId, ...(expertId ? { expertId } : {}) });
-            if (sessionId === state.sessionId && await refresh(sessionId)) toast('选择已保存，将在下次提交时生效', 'ok');
-          } finally { state.switching = false; }
+            await call(name, args);
+            if (sessionId === state.sessionId && await refresh(sessionId) && sessionId === state.sessionId) {
+              toast('选择已保存，将在下次提交时生效', 'ok');
+            }
+          } catch (err) {
+            // 宿主可能已拒绝过期的焦点或绑定。取回最新快照，不自动重试写入。
+            if (sessionId === state.sessionId) await refresh(sessionId);
+            throw err;
+          } finally {
+            state.switching = false;
+            renderTeamControls();
+          }
         }
 
         function renderSkillLibrary() {
@@ -737,7 +910,8 @@
             mcpTools: [...(x.mcpTools || [])], tasks: JSON.parse(JSON.stringify(x.tasks || [])),
             allowAllSkills: !!x.allowAllSkills || !!x.skills?.includes('*'),
             allowAllMcp: !!x.allowAllMcp || !!x.mcpServers?.includes('*'), restrictCustomOnly: x.restrictCustomOnly !== false,
-            projectPaths: existing ? [...x.projectPaths] : [], boundSessionIds: existing ? [...x.boundSessionIds] : [],
+            projectPaths: existing ? [...x.projectPaths] : [],
+            boundSessionIds: existing ? Object.keys(state.bindingValues).filter(sid => hasBinding(state.bindingValues[sid], x.id)) : [],
             baseBindings: { ...state.bindingValues }, editingId: existing ? x.id : '', expectedRevision: existing ? x.updatedAt : '',
             review: copied ? '复制不会继承绑定和私人记忆。请核对副本权限。' : review,
           });
@@ -834,11 +1008,14 @@
           for (const [sid, value] of Object.entries(state.bindingValues)) {
             if (Object.hasOwn(d.baseBindings, sid)) continue;
             d.baseBindings[sid] = value;
-            if (value && value === d.editingId && !d.boundSessionIds.includes(sid)) d.boundSessionIds.push(sid);
+            if (hasBinding(value, d.editingId) && !d.boundSessionIds.includes(sid)) d.boundSessionIds.push(sid);
           }
           checklist(el('ed-sessions'), 'boundSessionIds', state.sessions.map(s => s.sessionId), sid => {
             const prev = d.baseBindings[sid];
-            return sessionLabelById(sid) + (prev && prev !== d.editingId ? `（原指定：${prev}）` : '');
+            const ids = bindingIds(prev);
+            const members = ids.length > 1 || (ids.length && ids[0] !== d.editingId) ? `（原绑定：${ids.map(expertName).join('、')}）` : '';
+            const stale = Object.hasOwn(state.bindingValues, sid) && state.bindingValues[sid] !== prev;
+            return sessionLabelById(sid) + members + (stale ? '（绑定已变化，请重新打开后核对）' : '');
           });
           renderMcp();
         }
@@ -955,7 +1132,7 @@
           const changes = [];
           for (const [sessionId, previous] of Object.entries(d.baseBindings)) {
             const bind = d.boundSessionIds.includes(sessionId);
-            if (bind !== (!!d.editingId && previous === d.editingId)) changes.push({ sessionId, previous, bind });
+            if (bind !== hasBinding(previous, d.editingId)) changes.push({ sessionId, previous, bind });
           }
           state.saving = true;
           el('editor-wrap').inert = true;
@@ -1056,9 +1233,11 @@
         }
         function taskPreview(task) {
           const target = sessionTarget();
-          const updatedAt = state.activeExpert.updatedAt;
+          const expert = operationExpert();
+          if (!expert.tasks.includes(task)) return;
+          const updatedAt = expert.updatedAt;
           const box = operation(task.name);
-          box.append(note('目标：' + sessionLabelById(target.sessionId) + ' · ' + state.activeExpert.name));
+          box.append(note('目标：' + sessionLabelById(target.sessionId) + ' · ' + expert.name));
           if (task.description) box.append(note(task.description));
           const output = node('div');
           const params = task.parameters.map(p => {
@@ -1070,7 +1249,7 @@
           bar.append(button('检查并预览', async () => {
             const values = Object.fromEntries(params.map(([key, input]) => [key, input.value]));
             const data = await call('preview-task', { ...target, taskId: task.id, updatedAt, values });
-            if (params.some(([k, input]) => input.value !== values[k])) return;
+            if (!box.isConnected || params.some(([k, input]) => input.value !== values[k])) return;
             output.replaceChildren();
             const text = field(output, '任务预览（不自动提交）', data.text, 6);
             text.readOnly = true;
@@ -1128,8 +1307,9 @@
         }
         action(el('btn-memories'), async () => {
           const target = sessionTarget();
-          const box = operation('记忆 · ' + state.activeExpert.name);
+          const box = operation('记忆 · ' + operationExpert().name);
           const { items, limits } = await call('memories', target);
+          if (!box.isConnected) return;
           box.append(note(`项目：${target.projectPath || '未知，无法保存项目记忆'}\n优先使用项目记忆，最多注入 ${limits.maxContextItems} 条、${limits.maxContextChars} 字符；修改下轮生效。`));
           box.append(button('从会话提取记忆', () => beginCapture('memory')));
           memoryRow(box, target);
@@ -1158,10 +1338,11 @@
         async function beginCapture(kind) {
           const memory = kind === 'memory';
           if (!memory) requireEmptyEditor();
-          const target = sessionTarget();
+          const target = sessionTarget(!memory);
           const box = operation(memory ? '从会话提取记忆' : '从会话生成专家');
-          const live = () => box.isConnected && JSON.stringify(target) === JSON.stringify(sessionTarget());
-          box.append(note('目标：' + sessionLabelById(target.sessionId) + (memory ? ' → ' + state.activeExpert.name : '')));
+          const live = () => box.isConnected && JSON.stringify(target) === JSON.stringify(sessionTarget(!memory));
+          const subject = memory || state.mode === 'team' ? ' · ' + operationExpert().name : '';
+          box.append(note('目标：' + sessionLabelById(target.sessionId) + subject));
           box.append(note('自动提炼需向宿主申请会话读写权限。确认后会向当前会话发送下方指令，留下聊天记录并可能消耗模型额度。关闭面板仅停止回收，不撤回消息。'));
           const { prompt } = await call('capture-prompt', { kind });
           if (!live()) return;
@@ -1282,6 +1463,17 @@
         action(el('btn-new'), () => startEdit());
         action(el('btn-auto'), () => changeMode('follow-project'));
         action(el('btn-clear'), () => changeMode('clear-expert'));
+        action(el('btn-apply-team'), () => changeMode('set-session-experts'));
+        action(el('btn-reset-team'), () => {
+          checkedIds = availableIds();
+          renderExperts();
+        });
+        el('operation-expert').onchange = ev => {
+          const id = ev.target.value;
+          memberId = state.mode === 'team' && !state.quick && availableIds().includes(id) ? id : '';
+          closeOperation();
+          renderActions();
+        };
         action(el('btn-bind-root'), bindRoot);
         el('session-select').onchange = async ev => {
           const id = ev.target.value;

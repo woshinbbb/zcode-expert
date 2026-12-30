@@ -1,5 +1,5 @@
 ---
-description: 为当前会话选择或切换专家（每会话只能激活一个）
+description: 将当前会话切换到单专家模式（替换原绑定）
 argument-hint: <专家名称或 ID>
 ---
 

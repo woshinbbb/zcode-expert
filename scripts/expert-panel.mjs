@@ -20,12 +20,23 @@ export function panelTools({ ctx, pluginRoot, dataRoot, target }) {
     return expert;
   };
 
+  function selectedExpert(state, args) {
+    if (state.projectPath !== args.projectPath || state.missingIds?.length) return null;
+    if (state.mode === 'team') return state.experts.find(e => e.id === args.expertId) || null;
+    return state.expert?.id === args.expertId ? state.expert : null;
+  }
+
   async function active(args) {
     const state = await target(args.sessionId);
-    if (!state.expert || state.expert.id !== args.expertId || state.projectPath !== args.projectPath) {
-      throw new Error('项目或专家已切换，请刷新后重试');
-    }
-    return state;
+    const expert = selectedExpert(state, args);
+    if (!expert) throw new Error('项目或专家已切换，请刷新后重试');
+    return { ...state, expert };
+  }
+
+  function captureTarget(state, args) {
+    if (!state.focused || state.projectPath !== args.projectPath) return false;
+    if (args.expertId) return !!selectedExpert(state, args);
+    return args.kind === 'expert' && !state.expert && state.mode !== 'team';
   }
 
   return {
@@ -66,13 +77,13 @@ export function panelTools({ ctx, pluginRoot, dataRoot, target }) {
     }, async args => {
       if (args.confirmed !== true || !['expert', 'memory'].includes(args.kind)) throw new Error('请确认本次提炼');
       const state = await target(args.sessionId);
-      if (!state.focused || (state.expert?.id || '') !== args.expertId || state.projectPath !== args.projectPath ||
-          (args.kind === 'memory' && !state.expert)) throw new Error('目标已改变，请切回原会话再提炼');
+      if (!captureTarget(state, args)) throw new Error('目标已改变，请切回原会话再提炼');
       if (!ctx.grants?.request) throw new Error('当前宿主不支持会话授权，请使用手工提炼');
       const { granted } = await ctx.grants.request();
       if (!granted.includes('sessions.write')) throw new Error('未获得会话读写权限，未发送。可使用手工提炼');
       const now = await target(args.sessionId);
-      if (!now.focused || now.projectPath !== state.projectPath || now.expert?.id !== state.expert?.id) {
+      if (!captureTarget(now, args) || now.mode !== state.mode ||
+          JSON.stringify(now.experts?.map(e => e.id)) !== JSON.stringify(state.experts?.map(e => e.id))) {
         throw new Error('授权期间目标已变化，未发送');
       }
       return capture.start(args.sessionId, args.kind);

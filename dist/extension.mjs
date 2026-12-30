@@ -9,6 +9,7 @@ import {
   resolveExpert,
   followProject,
   setSessionExpert,
+  setSessionExperts,
   clearSessionExpert,
   deleteExpert,
   getSettings,
@@ -34,6 +35,7 @@ import { bindingValue, commitEdit } from "../scripts/expert-editor.mjs";
 import { rememberChoice, preferences, forgetChoice, listDrafts } from "../scripts/expert-preferences.mjs";
 import { purgeMemories } from "../scripts/expert-features.mjs";
 import { panelTools } from "../scripts/expert-panel.mjs";
+import { loadedIds } from "../scripts/expert-team.mjs";
 
 const SLOT_ID = "expert-status";
 
@@ -52,7 +54,14 @@ export function activate(ctx) {
   }
 
   function chipTextFor(sessionId, projectPath) {
-    const { expert, mode } = resolve(sessionId, projectPath);
+    const { expert, experts, mode, missingIds } = resolve(sessionId, projectPath);
+    if (mode === "team") {
+      const names = experts.map(e => e.name).join("、");
+      return {
+        text: missingIds?.length ? "专家组：成员缺失" : `专家组：${experts.length} 位`,
+        tooltip: truncate(`按需加载 · ${names}（点击管理）`, 200),
+      };
+    }
     const name = expert?.name || (mode === "off" ? "已关闭" : mode === "manual" ? "指定专家不可用" : "未选择");
     const source = mode === "auto" ? "跟随项目" : mode === "manual" ? "指定专家" : "关闭专家";
     return { text: truncate(`专家：${name}`, 40), tooltip: truncate(`${source} · ${name}（点击切换）`, 200) };
@@ -112,14 +121,17 @@ export function activate(ctx) {
 
   ctx.commands.register("expert-task", ({ scope, args }) => {
     if (scope?.kind !== "session" || !scope.sessionId) return [];
-    const { expert } = resolve(scope.sessionId, scope.workspace?.workspacePath);
+    const { experts, mode, missingIds } = resolve(scope.sessionId, scope.workspace?.workspacePath);
+    if (missingIds?.length) return [];
     const query = String(args?.query || "").trim().toLowerCase();
-    return (expert?.tasks || []).filter(t => `${t.name} ${t.id} ${t.description}`.toLowerCase().includes(query))
-      .slice(0, 50).map(task => {
+    return experts.flatMap(expert => expert.tasks.map(task => ({ expert, task })))
+      .filter(({ expert, task }) => `${expert.name} ${task.name} ${task.id} ${task.description}`.toLowerCase().includes(query))
+      .slice(0, 50).map(({ expert, task }) => {
         const params = Object.fromEntries(task.parameters.map(p => [p.name, ""]));
         const ref = JSON.stringify({ $expert: expert.id, $revision: expert.updatedAt, ...params });
         return {
-          id: task.id, label: task.name,
+          id: mode === "team" ? `${expert.id}:${task.id}` : task.id,
+          label: mode === "team" ? `${expert.name} · ${task.name}` : task.name,
           description: truncate(`${expert.name} · ${task.description || "提交前请补齐参数"}`, 500),
           insertText: `/expert-run ${task.id} ${ref}`,
         };
@@ -181,10 +193,7 @@ export function activate(ctx) {
     }
     // 专属会话或已绑定会话即使不在最近列表中，也要能出现在选择器里
     const bindings = listSessionAssignments(dataRoot);
-    const assignedIds = [];
-    for (const ids of Object.values(bindings)) {
-      for (const id of ids) if (!merged.has(id)) assignedIds.push(id);
-    }
+    const assignedIds = [...new Set(Object.values(bindings).flat().filter(id => !merged.has(id)))];
     if (assignedIds.length) {
       const assignedMeta = readSessionTitles(assignedIds);
       for (const id of assignedIds) {
@@ -246,7 +255,12 @@ export function activate(ctx) {
       }));
     }
     // 当前会话生效专家：显式指定优先，否则按会话所属项目匹配项目默认专家
-    const { expert: activeExpert, mode, projectDefaultExpertId } = resolve(sessionId, cwd);
+    const state = resolve(sessionId, cwd);
+    const { expert: activeExpert, mode, projectDefaultExpertId } = state;
+    const loaded = loadedIds(dataRoot, sessionId, state);
+    const owner = activeExpert || state.experts.find(e => e.id === loaded[0]);
+    const bindingValues = Object.fromEntries(sessionList.map(s => [s.sessionId, bindingValue(dataRoot, s.sessionId)]));
+    if (sessionId && !Object.hasOwn(bindingValues, sessionId)) bindingValues[sessionId] = bindingValue(dataRoot, sessionId);
     const sources = quick ? [] : listCustomMcpSources(cwd);
     const knownTools = quick ? [] : listKnownTools(dataRoot, cwd);
     const settings = getSettings(dataRoot);
@@ -260,8 +274,11 @@ export function activate(ctx) {
       sources,
       drafts: quick ? [] : listDrafts(dataRoot),
       ...preferences(dataRoot),
-      activePolicy: activeExpert ? createPolicy(activeExpert, dataRoot, cwd).describe() : "",
-      bindingValues: Object.fromEntries(sessionList.map(s => [s.sessionId, bindingValue(dataRoot, s.sessionId)])),
+      activePolicy: owner ? createPolicy(owner, dataRoot, cwd).describe() : "",
+      bindingValues,
+      teamIds: state.teamIds,
+      missingIds: state.missingIds,
+      loadedIds: loaded,
       projectDefaultExpertId,
       activeSessionId: sessionId || null,
       skillRoots: settings.skillRoots,
@@ -308,8 +325,31 @@ export function activate(ctx) {
           };
         },
       },
+      "set-session-experts": {
+        description: "应用会话专家选择；一位为单选，多位按需加载",
+        inputSchema: {
+          type: "object",
+          properties: {
+            sessionId: { type: "string" },
+            expertIds: { type: "array", items: { type: "string" }, minItems: 1 },
+            previous: { type: "string" },
+          },
+          required: ["sessionId", "expertIds", "previous"],
+        },
+        run: async ({ sessionId, expertIds, previous }, { view } = {}) => {
+          await ensureTarget(sessionId, view);
+          if (JSON.stringify(bindingValue(dataRoot, sessionId)) !== previous) {
+            throw new Error("会话绑定已变化，请刷新后重新选择");
+          }
+          const members = setSessionExperts(pluginRoot, dataRoot, sessionId, expertIds);
+          await refreshAllVisible();
+          try { rememberChoice(dataRoot, members.map(e => e.id)); }
+          catch { log.warn("会话绑定已保存，但最近使用记录未更新"); }
+          return { ok: true, activeExpert: members.length === 1 ? members[0] : null };
+        },
+      },
       "use-expert": {
-        description: "为指定会话激活一个专家（每会话只能有一个）",
+        description: "为指定会话切换到单专家模式",
         inputSchema: {
           type: "object",
           properties: {
