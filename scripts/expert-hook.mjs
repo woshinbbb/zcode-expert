@@ -184,7 +184,7 @@ function runTask(state, run, arg) {
 }
 
 function reportCommand(cmd, state, run) {
-  const { expert, mode, projectDefaultExpertId } = state;
+  const { mode, explicit, experts, projectDefaultExpertIds } = state;
   if (cmd.action === "run") return runTask(state, run, cmd.arg);
   if (cmd.action === "ask") {
     if (mode !== "team" || state.missingIds?.length) return "点名失败：请先绑定有效的专家组。";
@@ -195,13 +195,14 @@ function reportCommand(cmd, state, run) {
     if (experts.some(e => !e)) return "点名失败：只能指定当前会话已绑定的专家 ID。";
     return [...experts.map(e => loadExpert(state, run, e)), `【本轮问题】${match[2]}`].join("\n\n");
   }
-  if (cmd.action === "auto") return `已恢复跟随项目 · ${expert?.name || "无"}`;
+  const names = experts.map(e => e.name).join("、") || "无";
+  if (cmd.action === "auto") return `已恢复跟随项目 · ${names}${mode === "team" ? "（按需加载）" : ""}`;
   if (cmd.action !== "list" && cmd.action !== "who") return "";
-  const origin = { auto: "跟随项目", manual: "指定专家", off: "关闭专家", team: "按需加载" }[mode];
-  const name = mode === "team" ? state.experts.map(e => e.name).join("、") : expert?.name;
+  const origin = !explicit ? (mode === "team" ? "跟随项目 · 按需加载" : "跟随项目")
+    : { manual: "指定专家", off: "关闭专家", team: "手动绑定 · 按需加载" }[mode];
   return [
-    `当前专家：${name || "无"}（${origin}）`,
-    `项目默认专家 ID：${projectDefaultExpertId || "无"}`,
+    `当前专家：${names}（${origin}）`,
+    `项目默认专家 ID：${projectDefaultExpertIds.join("、") || "无"}`,
     "可用专家：",
     ...listExperts(pluginRoot, dataRoot).map((e) => `- ${e.name}（${e.id}）${e.builtin ? " [内置]" : ""}`),
   ].join("\n");

@@ -54,12 +54,12 @@ export function activate(ctx) {
   }
 
   function chipTextFor(sessionId, projectPath) {
-    const { expert, experts, mode, missingIds } = resolve(sessionId, projectPath);
+    const { expert, experts, mode, explicit, missingIds } = resolve(sessionId, projectPath);
     if (mode === "team") {
       const names = experts.map(e => e.name).join("、");
       return {
         text: missingIds?.length ? "专家组：成员缺失" : `专家组：${experts.length} 位`,
-        tooltip: truncate(`按需加载 · ${names}（点击管理）`, 200),
+        tooltip: truncate(`${explicit ? "手动绑定" : "跟随项目"} · 按需加载 · ${names}（点击管理）`, 200),
       };
     }
     const name = expert?.name || (mode === "off" ? "已关闭" : mode === "manual" ? "指定专家不可用" : "未选择");
@@ -254,9 +254,9 @@ export function activate(ctx) {
         projectName: projectById[id] || "",
       }));
     }
-    // 当前会话生效专家：显式指定优先，否则按会话所属项目匹配项目默认专家
+    // 当前会话生效专家：优先使用会话覆盖，否则继承项目专家
     const state = resolve(sessionId, cwd);
-    const { expert: activeExpert, mode, projectDefaultExpertId } = state;
+    const { expert: activeExpert, mode, explicit, projectDefaultExpertIds } = state;
     const loaded = loadedIds(dataRoot, sessionId, state);
     const owner = activeExpert || state.experts.find(e => e.id === loaded[0]);
     const bindingValues = Object.fromEntries(sessionList.map(s => [s.sessionId, bindingValue(dataRoot, s.sessionId)]));
@@ -267,7 +267,7 @@ export function activate(ctx) {
     return {
       experts,
       activeExpert,
-      activeExplicit: mode !== "auto",
+      activeExplicit: explicit,
       mode,
       projectPath: cwd,
       knownTools,
@@ -279,7 +279,7 @@ export function activate(ctx) {
       teamIds: state.teamIds,
       missingIds: state.missingIds,
       loadedIds: loaded,
-      projectDefaultExpertId,
+      projectDefaultExpertIds,
       activeSessionId: sessionId || null,
       skillRoots: settings.skillRoots,
       librarySkills: quick ? [] : listLibrarySkills(dataRoot),

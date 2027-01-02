@@ -357,7 +357,7 @@
         </details>
         <details class="group" id="binding-group"><summary>项目和会话绑定</summary>
         <div class="field">
-          <span>绑定项目文件夹（该目录及其子目录下新开的会话默认使用此专家；已单独设置/关闭专家的会话不受影响）</span>
+          <span>绑定项目文件夹（跟随项目的会话继承最具体目录下的全部专家，多位时按需加载；手动绑定或关闭的会话不受影响）</span>
           <div class="editor-sessions" id="ed-projects"></div>
           <div class="row" style="margin-top: 6px">
             <input type="text" id="ed-project-input" placeholder="输入项目文件夹路径，例如 ~/work/my-project 或 /Users/me/project" style="flex:1; min-width: 200px" />
@@ -566,7 +566,7 @@
           return boundIds().filter(id => !state.missingIds.includes(id) && expertById(id));
         }
         function bindingKey() {
-          return JSON.stringify([state.sessionId, state.projectPath, state.mode, state.bindingValues[state.sessionId], availableIds()]);
+          return JSON.stringify([state.sessionId, state.projectPath, state.mode, state.activeExplicit, state.bindingValues[state.sessionId], availableIds()]);
         }
         function canTarget() {
           return !!state.sessionId && (!state.quick || state.sessionId === state.focusedSessionId);
@@ -580,7 +580,9 @@
           const names = checkedIds.map(expertName).join('、');
           el('team-controls').hidden = !state.experts.length;
           const summary = el('team-selection');
-          summary.textContent = !canTarget() ? '请先选择目标会话' : !changed ? '勾选多位按需加载，点击名称直接单选。'
+          const hint = !state.activeExplicit && state.mode === 'team'
+            ? '勾选显示继承的成员；调整后应用将覆盖当前会话。' : '勾选多位按需加载，点击名称直接单选。';
+          summary.textContent = !canTarget() ? '请先选择目标会话' : !changed ? hint
             : count ? `待应用：${names}` : '请勾选专家，或使用「关闭专家」。';
           el('btn-apply-team').textContent = count ? `应用勾选 (${count})` : '应用勾选';
           el('btn-apply-team').disabled = !canTarget() || refreshing || state.switching || !count || (!changed && count === boundIds().length);
@@ -624,21 +626,21 @@
           const available = availableIds();
           const missing = ids.filter(id => !available.includes(id));
           el('active-expert-line').textContent = !canTarget() ? (state.quick ? '请先聚焦一个会话' : '请选择会话')
-            : team ? '已绑定：' + (ids.map(expertName).join('、') || '无')
+            : team ? (state.activeExplicit ? '手动绑定：' : '跟随项目：') + (ids.map(expertName).join('、') || '无')
             : origin + (active ? ' · ' + active.name : state.mode === 'auto' ? ' · 无' : '');
           el('team-loaded').textContent = team ? '本轮已加载：' + (state.loadedIds.length
             ? state.loadedIds.map((id, i) => expertName(id) + (i === 0 ? '（负责工具）' : '')).join('、')
             : '无，将根据问题按需加载。') : '';
           el('team-missing').textContent = missing.length ? '失效成员：' + missing.join('、') + '。应用勾选时将移除。' : '';
-          const def = expertById(state.projectDefaultExpertId);
-          el('btn-auto').textContent = '跟随项目' + (def && state.mode !== 'auto' ? ' · ' + def.name : '');
-          el('btn-auto').disabled = !canTarget() || state.mode === 'auto';
+          const defaults = (state.projectDefaultExpertIds || []).map(expertName).join('、');
+          el('btn-auto').textContent = '跟随项目' + (defaults && state.activeExplicit ? ' · ' + defaults : '');
+          el('btn-auto').disabled = !canTarget() || !state.activeExplicit;
           el('btn-clear').disabled = !canTarget() || state.mode === 'off';
           el('policy').hidden = !state.activePolicy || !(active || (team && state.loadedIds.length));
           el('policy-text').textContent = state.activePolicy || '';
           el('operation-member').hidden = state.quick || !team;
           const target = el('operation-expert');
-          target.replaceChildren(option(available.length ? '请选择一位已绑定的专家' : '暂无可用成员', ''));
+          target.replaceChildren(option(available.length ? '请选择一位当前会话专家' : '暂无可用成员', ''));
           if (team && !state.quick) {
             for (const id of available) target.add(option(`${expertName(id)} · ${id}`, id));
           }
@@ -693,7 +695,7 @@
               star.setAttribute('aria-label', star.title);
               const pick = button('', () => changeMode('use-expert', ex.id), 'pick' + (selected || bound ? ' picked' : ''));
               const status = selected ? '当前' : !bound ? '' : state.loadedIds[0] === ex.id ? '已加载 · 负责工具'
-                : state.loadedIds.includes(ex.id) ? '已加载' : '已绑定';
+                : state.loadedIds.includes(ex.id) ? '已加载' : state.activeExplicit ? '已绑定' : '项目继承';
               pick.append(node('b', ex.name + (status ? ' · ' + status : '')), node('small', ex.id + (ex.description ? ' · ' + ex.description : '')));
               pick.title = '仅使用此专家，替换会话原有绑定';
               pick.disabled = check.disabled || (selected && state.mode === 'manual');

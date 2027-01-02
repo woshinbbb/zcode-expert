@@ -127,7 +127,7 @@ test("项目默认按最长路径匹配；指定、关闭、重开和恢复只�
   const manual = await h.state(A);
   assert.equal(manual.mode, "manual");
   assert.equal(manual.activeExpert.id, "guide");
-  assert.equal(manual.projectDefaultExpertId, "sub");
+  assert.deepEqual(manual.projectDefaultExpertIds, ["sub"]);
   assert.match(h.chips.get(A).tooltip, /指定专家.*内置指导/);
   await h.call("clear-expert", { sessionId: A });
   assert.match(h.chips.get(A).text, /已关闭/);
@@ -143,6 +143,31 @@ test("项目默认按最长路径匹配；指定、关闭、重开和恢复只�
   assert.equal(restored.activeExpert.id, "sub");
   assert.equal(restored.bindingValues[A], "");
   assert.match(reopened.chips.get(B).tooltip, /跟随项目.*统计助手/);
+});
+
+test("项目团队在快选中可见，但不会计入显式会话绑定", async t => {
+  const h = await host(t);
+  await h.save({ id: "b", name: "乙", projectPaths: [child] });
+  await h.save({ id: "a", name: "甲", projectPaths: [child] });
+  await h.save(analyst);
+  const state = await h.state(A);
+  assert.equal(state.mode, "team");
+  assert.equal(state.activeExplicit, false);
+  assert.equal(state.activeExpert, null);
+  assert.deepEqual(state.teamIds, ["a", "b"]);
+  assert.deepEqual(state.projectDefaultExpertIds, ["a", "b"]);
+  assert.deepEqual(state.loadedIds, []);
+  assert.equal(state.activePolicy, "");
+  assert.equal(state.bindingValues[A], "");
+  assert.deepEqual(state.experts.find(e => e.id === "a").boundSessionIds, []);
+  assert.match(h.chips.get(A).text, /专家组：2 位/);
+  assert.match(h.chips.get(A).tooltip, /跟随项目.*按需加载.*甲、乙/);
+  assert.equal((await h.state(B)).activeExpert.id, analyst.id);
+  await h.use(A, "b");
+  assert.equal((await h.state(A)).activeExplicit, true);
+  await h.call("follow-project", { sessionId: A });
+  assert.deepEqual((await h.state(A)).teamIds, ["a", "b"]);
+  assert.equal((await h.state(A)).activeExplicit, false);
 });
 
 test("管理页查看另一会话不改变快选目标；焦点变化或丢失时拒绝过期操作", async t => {
@@ -228,7 +253,7 @@ test("内置、自建、导入专家均可另存；副本编辑不抢绑定、�
     assert.equal(state.experts.find(x => x.id === id).persona, base.persona);
     assert.deepEqual(state.experts.find(x => x.id === copy.id).boundSessionIds, []);
     assert.equal(state.activeExpert.id, source.id);
-    assert.equal(state.projectDefaultExpertId, source.id);
+    assert.deepEqual(state.projectDefaultExpertIds, [source.id]);
     assert.deepEqual(state.bindingValues, before.bindingValues);
     assert.deepEqual(state.favorites, [source.id]);
     assert.deepEqual(state.recent, [source.id]);

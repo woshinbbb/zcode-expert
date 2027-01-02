@@ -498,26 +498,21 @@ export function clearSessionExpert(dataRoot, sessionId) {
   return state;
 }
 
-function matchExpertForProject(all, projectPath) {
-  if (!projectPath) return null;
-  let best = null;
-  let bestLength = -1;
-  let bestUpdatedAt = "";
+function matchExpertsForProject(all, projectPath) {
+  const groups = new Map();
+  if (!projectPath) return { key: "", experts: [] };
   for (const expert of all) {
-    const paths = Array.isArray(expert.projectPaths) ? expert.projectPaths : [];
-    for (const boundPath of paths) {
+    for (const boundPath of expert.projectPaths) {
       if (!pathIsInside(projectPath, boundPath)) continue;
-      const length = normalizeProjectPath(boundPath).length;
-      const updatedAt = String(expert.updatedAt || "");
-      // 路径更具体的优先；同一路径多个专家时，最近更新的生效
-      if (length > bestLength || (length === bestLength && updatedAt > bestUpdatedAt)) {
-        best = expert;
-        bestLength = length;
-        bestUpdatedAt = updatedAt;
-      }
+      const key = comparisonKey(normalizeProjectPath(boundPath));
+      if (!groups.has(key)) groups.set(key, new Map());
+      groups.get(key).set(expert.id, expert);
     }
   }
-  return best;
+  // 只继承一个最具体的目录；同长度的不同目录保持确定顺序，不合并成员。
+  const key = [...groups.keys()].sort((a, b) => b.length - a.length || (a < b ? -1 : +(a > b)))[0] || "";
+  const group = groups.get(key);
+  return { key, experts: group ? [...group.keys()].sort().map(id => group.get(id)) : [] };
 }
 
 // 跟随项目与明确关闭不同：不留下显式会话覆盖。
@@ -530,16 +525,18 @@ export function followProject(dataRoot, sessionId) {
 
 export function resolveExpert(pluginRoot, dataRoot, sessionId, options = {}) {
   const state = sessionId ? readSessionState(dataRoot, sessionId) : {};
-  const { ids, mode } = sessionSelection(state);
+  const { ids, mode: selectionMode } = sessionSelection(state);
   let projectPath = options.projectPath || options.cwd || "";
   for (const lookup of [options.resolveProjectPath, options.projectPathLookup]) {
     if (projectPath || !sessionId || !lookup) continue;
     try { projectPath = lookup(sessionId) || ""; } catch { /* 项目元数据不可用 */ }
   }
   const all = projectPath || ids.length ? listExperts(pluginRoot, dataRoot) : [];
-  const projectDefault = matchExpertForProject(all, projectPath);
+  const { key: projectDefaultKey, experts: projectDefaults } = matchExpertsForProject(all, projectPath);
+  const projectDefaultExpertIds = projectDefaults.map(expert => expert.id);
   const experts = [], missingIds = [];
-  if (sessionId && mode === "auto" && projectDefault) experts.push(projectDefault);
+  const explicit = selectionMode !== "auto";
+  if (sessionId && !explicit) experts.push(...projectDefaults);
   if (ids.length) {
     const byId = new Map(all.map(expert => [expert.id, expert]));
     for (const id of ids) {
@@ -548,8 +545,12 @@ export function resolveExpert(pluginRoot, dataRoot, sessionId, options = {}) {
       else missingIds.push(id);
     }
   }
+  const mode = !explicit && experts.length > 1 ? "team" : selectionMode;
   const expert = mode === "team" ? null : experts[0] || null;
-  return { expert, experts, teamIds: mode === "team" ? ids : [], missingIds, mode, projectPath, projectDefaultExpertId: projectDefault?.id || null };
+  return {
+    expert, experts, teamIds: mode === "team" ? (explicit ? ids : projectDefaultExpertIds) : [],
+    missingIds, mode, explicit, projectPath, projectDefaultKey, projectDefaultExpertIds,
+  };
 }
 
 export function getSessionExpert(pluginRoot, dataRoot, sessionId, options = {}) {
