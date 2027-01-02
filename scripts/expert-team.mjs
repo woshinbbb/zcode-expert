@@ -24,8 +24,9 @@ export function readRun(file) {
 }
 
 // 不在此处读取任何成员的记忆；首次加载后才单独核对该成员的运行快照。
-export function teamRevision({ experts, projectPath, missingIds }) {
-  return digest(JSON.stringify(["team", projectPath, missingIds, experts.map(e => [
+export function teamRevision({ experts, projectPath, missingIds, explicit, projectDefaultKey }) {
+  const source = explicit ? ["session"] : ["project", projectDefaultKey];
+  return digest(JSON.stringify(["team", projectPath, source, missingIds, experts.map(e => [
     e.id, e.name, e.description, e.persona, e.rules, e.tasks, e.skills, e.allowAllSkills,
     e.mcpServers, e.mcpTools, e.allowAllMcp, e.restrictCustomOnly,
   ])]));

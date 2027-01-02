@@ -5,7 +5,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
-import { clearSessionExpert, setSessionExpert } from "../scripts/expert-store.mjs";
+import { clearSessionExpert, setSessionExpert, setSessionExperts } from "../scripts/expert-store.mjs";
 import { saveMemory } from "../scripts/expert-features.mjs";
 import { listKnownTools } from "../scripts/expert-policy.mjs";
 import { listCustomMcpSources } from "../scripts/expert-sources.mjs";
@@ -123,6 +123,30 @@ test("专家组只注入简介，成功加载后才有主专家权限；追加�
   assert.match(f.pre(query), /未授权/);
   const runs = path.join(f.data, "runs");
   for (const file of fs.readdirSync(runs)) assert.doesNotMatch(fs.readFileSync(path.join(runs, file), "utf8"), /偏好|人设-|只复核/);
+});
+
+test("项目继承团队按需加载，补充专家不扩权，切换绑定来源使旧轮失效", t => {
+  const f = fixture(t);
+  f.expert("a", { description: "负责汇总", projectPaths: [f.cwd], restrictCustomOnly: false, mcpTools: [query] });
+  f.expert("b", { description: "负责复核", projectPaths: [f.cwd], restrictCustomOnly: false, mcpTools: [review] });
+  const first = f.start("startup");
+  assert.match(first, /本轮专家目录[\s\S]*负责汇总[\s\S]*负责复核/);
+  assert.doesNotMatch(first, /人设-|mcp__pts__/);
+  assert.match(f.pre(query), /尚未加载/);
+  assert.match(f.post("Skill", loader(first, "a")), /主专家/);
+  assert.match(f.post("Skill", loader(first, "b")), /补充专家/);
+  assert.equal(f.pre(query), "");
+  assert.match(f.pre(review), /未授权/);
+  setSessionExperts(f.plugin, f.data, "first", ["a", "b"]);
+  assert.match(f.pre(query), /下一轮/);
+  assert.match(f.ask("/expert-list"), /A、B（手动绑定.*按需加载）/);
+  assert.match(f.ask("/expert-off"), /已关闭/);
+  assert.match(f.ask("/expert-auto"), /已恢复跟随项目 · A、B（按需加载）/);
+  assert.match(f.ask("/expert-list"), /A、B（跟随项目.*按需加载）/);
+  assert.equal(fs.existsSync(path.join(f.data, "sessions", "first.json")), false);
+  assert.match(f.ask("/expert-ask b,a 请复核"), /主专家[\s\S]*人设-b[\s\S]*补充专家[\s\S]*人设-a/);
+  assert.equal(f.pre(review), "");
+  assert.match(f.pre(query), /未授权/);
 });
 
 test("点名校验全部成员，未绑定、跨会话、过期及普通 Skill 均不能加载", t => {

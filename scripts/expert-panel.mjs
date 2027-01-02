@@ -82,7 +82,8 @@ export function panelTools({ ctx, pluginRoot, dataRoot, target }) {
       const { granted } = await ctx.grants.request();
       if (!granted.includes('sessions.write')) throw new Error('未获得会话读写权限，未发送。可使用手工提炼');
       const now = await target(args.sessionId);
-      if (!captureTarget(now, args) || now.mode !== state.mode ||
+      if (!captureTarget(now, args) || now.mode !== state.mode || now.explicit !== state.explicit ||
+          (!now.explicit && now.projectDefaultKey !== state.projectDefaultKey) ||
           JSON.stringify(now.experts?.map(e => e.id)) !== JSON.stringify(state.experts?.map(e => e.id))) {
         throw new Error('授权期间目标已变化，未发送');
       }

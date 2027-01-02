@@ -20,10 +20,10 @@ function fixture(t) {
   saveUserExpert(data, { id: "b", name: "乙" });
   saveUserExpert(data, { id: "p", name: "默认", projectPaths: [projectPath] });
   return {
-    plugin, data, a,
+    plugin, data, a, projectPath,
     session: sid => path.join(data, "sessions", `${sid}.json`),
     use: (sid, ids) => setSessionExperts(plugin, data, sid, ids),
-    resolve: sid => resolveExpert(plugin, data, sid, { projectPath }),
+    resolve: (sid, scope = projectPath) => resolveExpert(plugin, data, sid, { projectPath: scope }),
     value: sid => bindingValue(data, sid),
     edit: (base, changes) => commitEdit(plugin, data, {
       expert: { ...base, name: "改名" }, editingId: base.id, expectedRevision: base.updatedAt, changes,
@@ -57,7 +57,7 @@ test("多选按首次出现顺序去重，单选、关闭、跟随项目之间�
   assert.equal(getSessionExpert(plugin, data, "s"), null);
   assert.deepEqual(idsOf(team.experts), ids);
   assert.deepEqual(team.missingIds, []);
-  assert.equal(team.projectDefaultExpertId, "p");
+  assert.deepEqual(team.projectDefaultExpertIds, ["p"]);
   assert.deepEqual({ ...listSessionAssignments(data) }, { guide: ["s"], b: ["s"], a: ["s"] });
   use("s", ["a", "a"]);
   assert.equal(resolve("s").mode, "manual");
@@ -78,6 +78,41 @@ test("多选按首次出现顺序去重，单选、关闭、跟随项目之间�
   assert.equal(isSessionExplicit(data, "s"), false);
   assert.equal(resolve("s").expert.id, "p");
   assert.deepEqual(Object.keys(listSessionAssignments(data)), []);
+});
+
+test("项目继承只聚合最具体目录的成员，顺序稳定且不写会话覆盖", t => {
+  const f = fixture(t);
+  const child = path.join(f.projectPath, "child");
+  const leaf = path.join(child, "leaf");
+  saveUserExpert(f.data, { id: "b", name: "乙", projectPaths: [child] });
+  saveUserExpert(f.data, { id: "a", name: "甲", projectPaths: [f.projectPath, child, `${child}/`] });
+  const checkInherited = () => {
+    const state = f.resolve("s", leaf);
+    assert.equal(state.mode, "team");
+    assert.equal(state.explicit, false);
+    assert.equal(state.expert, null);
+    assert.deepEqual(idsOf(state.experts), ["a", "b"]);
+    assert.deepEqual(state.teamIds, ["a", "b"]);
+    assert.deepEqual(state.projectDefaultExpertIds, ["a", "b"]);
+    assert.equal(f.value("s"), "");
+    assert.equal(fs.existsSync(f.session("s")), false);
+  };
+  checkInherited();
+  saveUserExpert(f.data, { id: "a", name: "甲改名", projectPaths: [child, f.projectPath] });
+  checkInherited();
+  assert.deepEqual(idsOf(f.resolve("s").experts), ["a", "p"]);
+  assert.deepEqual(idsOf(f.resolve("s", `${f.projectPath}-other`).experts), []);
+  f.use("s", ["b", "a"]);
+  assert.equal(f.resolve("s", leaf).explicit, true);
+  assert.deepEqual(f.resolve("s", leaf).teamIds, ["b", "a"]);
+  f.use("s", ["p"]);
+  assert.equal(f.resolve("s", leaf).expert.id, "p");
+  clearSessionExpert(f.data, "s");
+  assert.equal(f.resolve("s", leaf).mode, "off");
+  assert.deepEqual(f.resolve("s", leaf).experts, []);
+  followProject(f.data, "s");
+  checkInherited();
+  assert.deepEqual(Object.keys(listSessionAssignments(f.data)), []);
 });
 
 test("多选仅接受精确合法 ID 的非空数组，拒绝无效输入不改原值，不限制成员数量", t => {
